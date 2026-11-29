@@ -1,10 +1,12 @@
 package com.deepfake.fileservice.validation;
 
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.apache.tika.detect.DefaultDetector;
 import org.apache.tika.detect.Detector;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
+import org.apache.tika.parser.ParseContext;
 import org.springframework.stereotype.Component;
 
 import com.deepfake.fileservice.exception.InvalidFileException;
@@ -18,7 +20,6 @@ import java.util.Set;
  * content type or extension — decides acceptance. Returns the detected MIME + duration.
  */
 @Component
-@RequiredArgsConstructor
 public class FileValidator {
 
     // Every alias Tika may emit per format (e.g. WAV as audio/vnd.wave or audio/x-wav).
@@ -32,17 +33,51 @@ public class FileValidator {
     static final Set<String> FFPROBE_FORMATS = Set.of("mp4", "mov", "m4a", "avi", "wav", "mp3", "flac");
 
     private final MediaProbe mediaProbe;
+    private final double maxDurationSeconds;
+    private final long maxPixels;
     private final Detector detector = new DefaultDetector();
+
+    public FileValidator(MediaProbe mediaProbe) {
+        this(mediaProbe, 1800);
+    }
+
+    public FileValidator(MediaProbe mediaProbe,
+                         double maxDurationSeconds) {
+        this(mediaProbe, maxDurationSeconds, 8294400);
+    }
+
+    @Autowired
+    public FileValidator(MediaProbe mediaProbe,
+                         @Value("${media.max-duration-seconds:1800}") double maxDurationSeconds,
+                         @Value("${media.max-pixels:8294400}") long maxPixels) {
+        if (!Double.isFinite(maxDurationSeconds) || maxDurationSeconds <= 0) {
+            throw new IllegalArgumentException("Media duration limit must be finite and positive");
+        }
+        this.mediaProbe = mediaProbe;
+        this.maxDurationSeconds = maxDurationSeconds;
+        if (maxPixels <= 0) throw new IllegalArgumentException("Media pixel limit must be positive");
+        this.maxPixels = maxPixels;
+    }
 
     public Result validate(Path file) throws IOException {
         String mime = detectMime(file);
         if (!MIME_WHITELIST.contains(mime)) {
-            throw new InvalidFileException("unsupported media type: " + mime);
+            throw new InvalidFileException("[UNSUPPORTED_MEDIA] unsupported media type: " + mime);
         }
         MediaProbe.ProbeResult probe = mediaProbe.probe(file)
-                .orElseThrow(() -> new InvalidFileException("not a valid media container"));
+                .orElseThrow(() -> new InvalidFileException("[UNSUPPORTED_MEDIA] not a valid media container"));
         if (!formatAllowed(probe.formatName())) {
-            throw new InvalidFileException("unsupported container format: " + probe.formatName());
+            throw new InvalidFileException("[UNSUPPORTED_MEDIA] unsupported container format: " + probe.formatName());
+        }
+        Double duration = probe.durationSeconds();
+        if (probe.maxPixels() > maxPixels) {
+            throw new InvalidFileException("[MEDIA_RESOLUTION_TOO_HIGH] Rozdzielczość nagrania jest za wysoka (maks. 4K).");
+        }
+        if (duration != null && (!Double.isFinite(duration) || duration < 0)) {
+            throw new InvalidFileException("[INVALID_MEDIA_DURATION] invalid media duration");
+        }
+        if (duration != null && duration > maxDurationSeconds) {
+            throw new InvalidFileException("[MEDIA_TOO_LONG] media duration exceeds " + maxDurationSeconds + " seconds");
         }
         return new Result(mime, probe.durationSeconds());
     }
@@ -50,7 +85,7 @@ public class FileValidator {
     private String detectMime(Path file) throws IOException {
         // Empty Metadata: detect from bytes only, ignoring the client-provided name/extension.
         try (TikaInputStream stream = TikaInputStream.get(file)) {
-            return detector.detect(stream, new Metadata()).toString();
+            return detector.detect(stream, new Metadata(), new ParseContext()).toString();
         }
     }
 

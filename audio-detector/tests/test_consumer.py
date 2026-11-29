@@ -1,22 +1,19 @@
-"""Consumer contract + idempotency tests.
+"""Audio adapter artifact and inference contract tests.
 
 src.inference is stubbed before import so the suite needs no torch/onnx — these tests
 cover the AMQP/Redis/S3 glue in consumer.py, not the model.
 """
-import json
-import sys
-import types
 from unittest.mock import MagicMock
 
 import pytest
-import redis as redis_lib
+from detector_runtime import AnalysisCancelled
 
-# Stub the heavy inference module before src.consumer imports it.
-_fake_inference = types.ModuleType("src.inference")
-_fake_inference.AudioInference = MagicMock()
-sys.modules.setdefault("src.inference", _fake_inference)
 
-import src.consumer as consumer  # noqa: E402
+@pytest.fixture(autouse=True)
+def adapter(consumer_modules):
+    global consumer
+    consumer, _ = consumer_modules
+
 
 ANALYSIS_ID = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -47,7 +44,7 @@ def _analyze_result(gradcam_path=None):
 @pytest.fixture
 def s3(monkeypatch):
     fake = MagicMock()
-    monkeypatch.setattr(consumer, "s3_client", fake)
+    monkeypatch.setattr(consumer.runtime, "s3_client", fake)
     return fake
 
 
@@ -61,8 +58,9 @@ def inference(monkeypatch):
 @pytest.fixture
 def rds(monkeypatch):
     fake = MagicMock()
-    fake.set.return_value = True  # SETNX acquired
-    monkeypatch.setattr(consumer, "redis_client", fake)
+    fake.set.return_value = True
+    fake.exists.return_value = 0  # no cancel flag
+    monkeypatch.setattr(consumer.runtime, "redis_client", fake)
     return fake
 
 
@@ -75,11 +73,14 @@ class TestProcessGradcamContract:
         result = consumer.process(_task_msg())
 
         # {analysisId}/{source}/{name}.png — no URI scheme, no bucket prefix
-        assert result["gradcam_keys"] == [f"{ANALYSIS_ID}/audio/gradcam.png"]
+        import re
+        assert len(result["gradcam_keys"]) == 1
+        assert re.fullmatch(rf"{ANALYSIS_ID}/audio/gradcam_[0-9a-f]{{32}}.png", result["gradcam_keys"][0])
         assert "gradcam_url" not in result
         bucket = s3.upload_file.call_args[0][1]
         key = s3.upload_file.call_args[0][2]
-        assert (bucket, key) == ("analysis-artifacts", f"{ANALYSIS_ID}/audio/gradcam.png")
+        assert bucket == "analysis-artifacts"
+        assert key == result["gradcam_keys"][0]
         assert not png.exists()  # local temp cleaned up
         assert "local_gradcam_path" not in result
 
@@ -130,101 +131,37 @@ class TestProgressContract:
             assert used <= allowed, f"{module} emits non-contract stages: {used - allowed}"
 
 
-class TestTracePropagation:
-    """traceparent flows AMQP-header -> consumer span -> published results (amqp-messages.md)."""
+class TestInputTempCleanup:
+    @pytest.mark.parametrize("abort", [AnalysisCancelled, RuntimeError])
+    def test_downloaded_input_is_removed_when_analyze_aborts(self, s3, inference, abort):
+        import pathlib
+        paths = []
+        def download(bucket, key, dst, **kwargs):
+            paths.append(pathlib.Path(dst))
+            paths[-1].write_bytes(b"x")
+        s3.download_file.side_effect = download
+        inference.analyze.side_effect = abort()
 
-    INCOMING_TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
-    TRACEPARENT = f"00-{INCOMING_TRACE_ID}-b7ad6b7169203331-01"
+        with pytest.raises(abort):
+            consumer.process(_task_msg())
 
-    def _deliver(self, monkeypatch, headers, error=None):
-        ch, method = MagicMock(), MagicMock(delivery_tag=7)
-        fake_process = MagicMock()
-        if error is not None:
-            fake_process.side_effect = error
-        else:
-            fake_process.return_value = {"prob_fake": 0.9, "verdict": "FAKE", "gradcam_keys": []}
-        monkeypatch.setattr(consumer, "process", fake_process)
-        rds = MagicMock()
-        rds.set.return_value = True
-        monkeypatch.setattr(consumer, "redis_client", rds)
-        props = MagicMock()
-        props.headers = headers
-        consumer._handle_message(ch, method, props, json.dumps(_task_msg()).encode())
-        return ch
-
-    def test_result_publish_continues_incoming_trace(self, monkeypatch):
-        ch = self._deliver(monkeypatch, headers={"traceparent": self.TRACEPARENT})
-
-        published = ch.basic_publish.call_args[1]["properties"].headers
-        assert published["traceparent"].split("-")[1] == self.INCOMING_TRACE_ID
-        # child span, not an echo of the orchestrator's span id
-        assert published["traceparent"].split("-")[2] != "b7ad6b7169203331"
-
-    def test_failure_result_also_carries_the_trace(self, monkeypatch):
-        ch = self._deliver(monkeypatch, headers={"traceparent": self.TRACEPARENT},
-                           error=RuntimeError("boom"))
-
-        published = ch.basic_publish.call_args[1]["properties"].headers
-        assert published["traceparent"].split("-")[1] == self.INCOMING_TRACE_ID
-
-    def test_missing_header_roots_a_new_trace(self, monkeypatch):
-        ch = self._deliver(monkeypatch, headers=None)
-
-        published = ch.basic_publish.call_args[1]["properties"].headers
-        assert "traceparent" in published
-        assert published["traceparent"].split("-")[1] != self.INCOMING_TRACE_ID
+        assert paths and not paths[0].exists()
+        assert not paths[0].parent.exists()
 
 
-class TestHandleMessageIdempotency:
-    def _deliver(self, monkeypatch, rds, result=None, error=None):
-        ch, method = MagicMock(), MagicMock(delivery_tag=7)
-        fake_process = MagicMock()
-        if error is not None:
-            fake_process.side_effect = error
-        else:
-            fake_process.return_value = result or {"prob_fake": 0.9, "verdict": "FAKE",
-                                                   "gradcam_keys": []}
-        monkeypatch.setattr(consumer, "process", fake_process)
-        consumer._handle_message(ch, method, MagicMock(), json.dumps(_task_msg()).encode())
-        return ch, fake_process
+@pytest.mark.parametrize("outcome,status", [
+    ("completed", "success"), ("failed", "error"), ("cancelled", "cancelled"),
+])
+def test_runtime_retains_audio_metric_labels(monkeypatch, outcome, status):
+    metric = MagicMock()
+    monkeypatch.setattr(consumer, "PROCESSED_AUDIO_TOTAL", metric)
+    consumer.runtime.record_outcome(outcome, {"verdict": "FAKE"})
+    metric.labels.assert_called_once_with(status=status)
+    metric.labels.return_value.inc.assert_called_once_with()
 
-    def test_dedup_key_is_per_source(self, monkeypatch, rds):
-        self._deliver(monkeypatch, rds)
 
-        assert rds.set.call_args[0][0] == f"processing:{ANALYSIS_ID}:audio"
-        assert rds.set.call_args[1] == {"nx": True, "ex": 3600}
-
-    def test_duplicate_is_acked_without_processing(self, monkeypatch, rds):
-        rds.set.return_value = None  # SETNX lost — someone is already processing
-
-        ch, fake_process = self._deliver(monkeypatch, rds)
-
-        fake_process.assert_not_called()
-        ch.basic_publish.assert_not_called()
-        ch.basic_ack.assert_called_once()
-
-    def test_redis_down_fails_open_and_still_processes(self, monkeypatch, rds):
-        rds.set.side_effect = redis_lib.RedisError("connection refused")
-
-        ch, fake_process = self._deliver(monkeypatch, rds)
-
-        fake_process.assert_called_once()
-        published = json.loads(ch.basic_publish.call_args[1]["body"])
-        assert published["status"] == "COMPLETED"
-        ch.basic_ack.assert_called_once()
-
-    def test_failure_publishes_failed_and_releases_dedup_key(self, monkeypatch, rds):
-        ch, _ = self._deliver(monkeypatch, rds, error=RuntimeError("boom"))
-
-        rds.delete.assert_called_once_with(f"processing:{ANALYSIS_ID}:audio")
-        published = json.loads(ch.basic_publish.call_args[1]["body"])
-        assert published["status"] == "FAILED"
-        assert published["error"]["code"] == "PROCESSING_ERROR"
-        ch.basic_ack.assert_called_once()
-
-    def test_success_keeps_dedup_key(self, monkeypatch, rds):
-        ch, _ = self._deliver(monkeypatch, rds)
-
-        rds.delete.assert_not_called()
-        published = json.loads(ch.basic_publish.call_args[1]["body"])
-        assert published["status"] == "COMPLETED"
+def test_every_audio_status_is_exposed_before_the_first_task():
+    samples = next(iter(consumer.PROCESSED_AUDIO_TOTAL.collect())).samples
+    exposed = {sample.labels["status"] for sample in samples
+               if sample.name == "audio_processed_total"}
+    assert exposed == {"success", "error", "cancelled"}

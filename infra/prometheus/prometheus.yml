@@ -2,6 +2,9 @@ global:
   scrape_interval: 15s
   scrape_timeout: 10s
 
+rule_files:
+  - /etc/prometheus/alerts.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -16,23 +19,32 @@ scrape_configs:
   - job_name: gateway
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ['gateway:8080']
+      - targets: ['gateway:9090']
   - job_name: file-service
     metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ['file-service:8081']
+    dns_sd_configs:
+      - names: ['file-service']
+        type: A
+        port: 8081
+        refresh_interval: 30s
 
   # RabbitMQ broker metrics (rabbitmq_prometheus plugin, port 15692) — queue depth, etc.
   - job_name: rabbitmq
     static_configs:
       - targets: ['rabbitmq:15692']
 
-  # Python detectors expose prometheus_client metrics at /metrics (profile ml; DOWN otherwise).
+  # DNS discovery gives each detector replica its own instance and follows Compose scaling.
   - job_name: video-detector
     metrics_path: /metrics
-    static_configs:
-      - targets: ['video-detector:8000']
+    dns_sd_configs:
+      - names: ['video-detector']
+        type: A
+        port: 8000
+        refresh_interval: 30s
   - job_name: audio-detector
     metrics_path: /metrics
-    static_configs:
-      - targets: ['audio-detector:8000']
+    dns_sd_configs:
+      - names: ['audio-detector']
+        type: A
+        port: 8000
+        refresh_interval: 30s

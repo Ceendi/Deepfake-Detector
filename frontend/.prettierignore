@@ -1,0 +1,33 @@
+# Dependencies
+node_modules
+
+# Build output
+dist
+dist-ssr
+*.local
+
+# Generated code (overwritten by openapi-typescript)
+src/api/generated/
+
+# Lock files
+package-lock.json
+
+# Test / coverage artifacts
+coverage
+playwright-report
+test-results
+.playwright
+
+# Logs
+logs
+*.log
+
+# Misc
+.DS_Store
+*.min.js
+*.min.css
+
+# Local scratch files (untracked)
+PLAN.md
+DOBRE_PRAKTYKI.md
+CLAUDE-DESIGN.md

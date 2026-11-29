@@ -1,44 +1,41 @@
+import json
 import math
 import os
 import subprocess
-import sys
 import time
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import onnxruntime as ort
 import soundfile as sf
+import structlog
 import torch
+from detector_runtime import DetectorError, MediaTooLongError
+from detector_runtime.metrics import inference_duration_buckets
+from detector_runtime.model_files import ensure_model_files
+from matplotlib.figure import Figure
+from matplotlib.image import imsave
 from prometheus_client import Gauge, Histogram
+
+from .config import load_config
+from .models.lcnn import load_lcnn
+from .score_contract import build_audio_result
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
-if PROJECT_ROOT not in sys.path:
-    sys.path.append(PROJECT_ROOT)
 
-from training.train_lfcc import LFCCLightningModule  # noqa: E402
-
+MODELS_MANIFEST = os.path.join(PROJECT_ROOT, "models.toml")
+MODEL_DIR = os.getenv("MODEL_DIR", os.path.join(PROJECT_ROOT, "training", "checkpoints"))
 WAVLM_ONNX_PATH = os.getenv(
     "WAVLM_ONNX_PATH",
-    os.path.join(
-        PROJECT_ROOT, "training", "checkpoints", "wavlm_base_plus", "wavlm_base_plus_int8.onnx"
-    ),
+    os.path.join(MODEL_DIR, "wavlm_base_plus", "wavlm_base_plus_int8.onnx"),
 )
 LCNN_ONNX_PATH = os.getenv(
     "LCNN_ONNX_PATH",
-    os.path.join(PROJECT_ROOT, "training", "checkpoints", "lcnn_logspec", "lcnn_logspec.onnx"),
+    os.path.join(MODEL_DIR, "lcnn_logspec", "lcnn_logspec.onnx"),
 )
 LCNN_CKPT_PATH = os.getenv(
     "LCNN_CKPT_PATH",
-    os.path.join(
-        PROJECT_ROOT,
-        "training",
-        "checkpoints",
-        "lcnn_logspec",
-        "lcnn-epoch=14-val_macro_eer=0.0380.ckpt",
-    ),
+    os.path.join(MODEL_DIR, "lcnn_logspec", "lcnn-epoch=14-val_macro_eer=0.0380.ckpt"),
 )
 
 SAMPLE_RATE = 16000
@@ -46,20 +43,36 @@ WINDOW_SEC = 3.0
 HOP_SEC = 1.0
 WINDOW_SAMPLES = int(WINDOW_SEC * SAMPLE_RATE)  # 48_000 samples (3.0 s)
 HOP_SAMPLES = int(HOP_SEC * SAMPLE_RATE)  # 16_000 samples (1.0 s)
-VAD_RMS_THRESHOLD = float(os.getenv("AUDIO_VAD_RMS_THRESHOLD", "0.005"))
 
-# Logit-space ensemble & validation-calibrated decision biases (see training/ARCHITECTURE_AND_GUIDE.md).
-# Subtracting the calibrated bias centers the optimal EER boundary cleanly at prob = 0.50.
-ENSEMBLE_W_WAVLM = float(os.getenv("ENSEMBLE_W_WAVLM", "0.85"))
-ENSEMBLE_W_LCNN = float(os.getenv("ENSEMBLE_W_LCNN", "0.15"))
-ENSEMBLE_CALIBRATION_BIAS = float(os.getenv("ENSEMBLE_CALIBRATION_BIAS", "3.00"))
-LCNN_CALIBRATION_BIAS = float(os.getenv("LCNN_CALIBRATION_BIAS", "1.04"))
-DECISION_THRESHOLD = float(os.getenv("AUDIO_DECISION_THRESHOLD", "0.50"))
+SETTINGS = load_config()
+DECISION_THRESHOLD = SETTINGS["AUDIO_DECISION_THRESHOLD"]
+VAD_RMS_THRESHOLD = SETTINGS["AUDIO_VAD_RMS_THRESHOLD"]
+# Logit-space ensemble & validation-calibrated decision biases:
+# subtracting the calibrated bias centers the optimal EER boundary cleanly at prob = 0.50.
+ENSEMBLE_W_WAVLM = SETTINGS["ENSEMBLE_W_WAVLM"]
+ENSEMBLE_W_LCNN = SETTINGS["ENSEMBLE_W_LCNN"]
+ENSEMBLE_CALIBRATION_BIAS = SETTINGS["ENSEMBLE_CALIBRATION_BIAS"]
+LCNN_CALIBRATION_BIAS = SETTINGS["LCNN_CALIBRATION_BIAS"]
+MEDIA_MAX_DURATION_SECONDS = SETTINGS["MEDIA_MAX_DURATION_SECONDS"]
+# Extraction is roughly 10x faster than real time; a stall beyond this budget is a hung ffmpeg.
+FFMPEG_TIMEOUT_SECONDS = 60 + MEDIA_MAX_DURATION_SECONDS / 10
+# Audio permits 0 to retain the library thread defaults for direct development runs.
+ONNX_INTRA_THREADS = SETTINGS["ONNX_INTRA_THREADS"]
+
+log = structlog.get_logger(__name__)
+
+
+class NoAudioTrackError(DetectorError):
+    code = "NO_AUDIO_TRACK"
+
+    def __init__(self):
+        super().__init__("Materiał nie zawiera ścieżki audio.")
+
 
 INFERENCE_TIME = Histogram(
     "audio_inference_duration_seconds",
     "Time taken to run inference on an audio file",
-    buckets=[0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0],
+    buckets=inference_duration_buckets(),
 )
 MODEL_LOAD_TIME = Gauge(
     "audio_model_load_duration_seconds",
@@ -121,10 +134,14 @@ def _aggregate_window_scores(
 
 class AudioInference:
     def __init__(self):
+        ensure_model_files(MODELS_MANIFEST, MODEL_DIR)
         start_load = time.time()
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if ONNX_INTRA_THREADS:
+            opts.intra_op_num_threads = ONNX_INTRA_THREADS
+            torch.set_num_threads(ONNX_INTRA_THREADS)
 
         self.wavlm_session = ort.InferenceSession(
             WAVLM_ONNX_PATH, sess_options=opts, providers=["CPUExecutionProvider"]
@@ -137,38 +154,113 @@ class AudioInference:
         self._lcnn_input_name = self.lcnn_session.get_inputs()[0].name
 
         # Lightweight 2.86 MB PyTorch LCNN checkpoint used exclusively for Grad-CAM heatmaps.
-        self.lcnn_module = None
-        if os.path.exists(LCNN_CKPT_PATH):
-            self.lcnn_module = LFCCLightningModule.load_from_checkpoint(
-                LCNN_CKPT_PATH, map_location=torch.device("cpu")
-            )
-            self.lcnn_module.eval()
+        self.lcnn_module = load_lcnn(LCNN_CKPT_PATH)
 
         MODEL_LOAD_TIME.set(time.time() - start_load)
 
     def _extract_audio(self, input_path, sr, out_path):
-        # Surface ffmpeg failures here: with stderr discarded a bad input only blew up later
-        # as a cryptic sf.read error on the missing/empty wav.
-        proc = subprocess.run(
-            ["ffmpeg", "-y", "-i", input_path, "-ar", str(sr), "-ac", "1", out_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
+        # Only a successful stream probe can distinguish absent audio from corrupt media.
+        try:
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a",
+                    "-show_entries",
+                    "stream=index",
+                    "-of",
+                    "json",
+                    input_path,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=10,
+            )
+            streams = json.loads(probe.stdout)["streams"] if probe.returncode == 0 else None
+            if not isinstance(streams, list):
+                raise TypeError("Invalid stream probe")
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+            raise RuntimeError("Nie udało się sprawdzić ścieżki audio w materiale.") from None
+        if not streams:
+            raise NoAudioTrackError()
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-y",
+                    "-i",
+                    input_path,
+                    "-vn",
+                    "-t",
+                    str(MEDIA_MAX_DURATION_SECONDS + 1 / sr),
+                    "-ar",
+                    str(sr),
+                    "-ac",
+                    "1",
+                    out_path,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=FFMPEG_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise RuntimeError("Nie udało się wyodrębnić ścieżki audio z materiału.") from None
         if proc.returncode != 0:
-            tail = proc.stderr.decode(errors="replace").strip()[-500:]
-            raise RuntimeError(f"ffmpeg extraction failed (rc={proc.returncode}): {tail}")
+            raise RuntimeError("Nie udało się wyodrębnić ścieżki audio z materiału.")
+
+    def _check_duration(self, path):
+        try:
+            proc = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "quiet",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "json",
+                    path,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=10,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Media duration probe timed out.") from None
+        if proc.returncode != 0:
+            return
+        try:
+            duration = float(json.loads(proc.stdout)["format"]["duration"])
+        except (ValueError, TypeError, KeyError):
+            return
+        if math.isfinite(duration) and duration > MEDIA_MAX_DURATION_SECONDS:
+            raise MediaTooLongError()
 
     def _load_wav(self, path) -> np.ndarray:
         # torchaudio 2.11 routes load() through torchcodec (not bundled); soundfile is already a
         # dependency and backend-independent. ffmpeg wrote mono wavs, so take channel 0.
-        data, _ = sf.read(path, dtype="float32", always_2d=True)
+        # Inspect the header before allocating samples; bound unknown/misreported input too.
+        with sf.SoundFile(path) as audio:
+            max_frames = math.floor(MEDIA_MAX_DURATION_SECONDS * audio.samplerate)
+            if audio.frames > max_frames:
+                raise MediaTooLongError()
+            data = audio.read(frames=max_frames + 1, dtype="float32", always_2d=True)
+            if len(data) > max_frames:
+                raise MediaTooLongError()
         return np.ascontiguousarray(data[:, 0], dtype=np.float32)
 
     def _predict_window(self, chunk_3s: np.ndarray, mode: str) -> tuple[float, float]:
         """Run calibrated 3.0 s window prediction; returns (prob_fake, raw_logit)."""
         x = _pad_or_crop_3s(chunk_3s)[None, :]  # (1, 48000) float32
         logit_lcnn = float(
-            self.lcnn_session.run(None, {self._lcnn_input_name: x})[0].reshape(-1)[0]
+            np.asarray(self.lcnn_session.run(None, {self._lcnn_input_name: x})[0]).reshape(-1)[0]
         )
 
         if mode == "fast":
@@ -176,7 +268,7 @@ class AudioInference:
             return prob, logit_lcnn
 
         logit_wavlm = float(
-            self.wavlm_session.run(None, {self._wavlm_input_name: x})[0].reshape(-1)[0]
+            np.asarray(self.wavlm_session.run(None, {self._wavlm_input_name: x})[0]).reshape(-1)[0]
         )
         logit_ens = ENSEMBLE_W_WAVLM * logit_wavlm + ENSEMBLE_W_LCNN * logit_lcnn
         prob = _sigmoid(logit_ens - ENSEMBLE_CALIBRATION_BIAS)
@@ -189,9 +281,7 @@ class AudioInference:
         if isinstance(audio_chunk_16k, np.ndarray):
             chunk_t = torch.from_numpy(_pad_or_crop_3s(audio_chunk_16k))
         else:
-            chunk_t = torch.from_numpy(
-                _pad_or_crop_3s(audio_chunk_16k.detach().cpu().numpy())
-            )
+            chunk_t = torch.from_numpy(_pad_or_crop_3s(audio_chunk_16k.detach().cpu().numpy()))
 
         self.lcnn_module.eval()
         self.lcnn_module.zero_grad(set_to_none=True)
@@ -206,15 +296,17 @@ class AudioInference:
 
         target_layer = self.lcnn_module.model.features[-1]
         h1 = target_layer.register_forward_hook(fwd_hook)
-        h2 = target_layer.register_full_backward_hook(bwd_hook)
-
         try:
-            audio_in = chunk_t.unsqueeze(0).requires_grad_(True)
-            logits = self.lcnn_module(audio_in)
-            logits.sum().backward()
+            h2 = target_layer.register_full_backward_hook(bwd_hook)
+            try:
+                audio_in = chunk_t.unsqueeze(0).requires_grad_(True)
+                logits = self.lcnn_module(audio_in)
+                logits.sum().backward()
+            finally:
+                # Hooks left on the shared model would accumulate tensors in later tasks.
+                h2.remove()
         finally:
             h1.remove()
-            h2.remove()
 
         with torch.no_grad():
             x = chunk_t.unsqueeze(0)
@@ -224,7 +316,7 @@ class AudioInference:
         self.lcnn_module.zero_grad(set_to_none=True)
 
         if not activations or not gradients:
-            plt.imsave(out_png_path, log_spec.numpy(), cmap="viridis", origin="lower")
+            imsave(out_png_path, log_spec.numpy(), cmap="viridis", origin="lower")
             return out_png_path
 
         acts = activations[0].squeeze(0).detach()  # (128, F', T')
@@ -244,76 +336,32 @@ class AudioInference:
         )
         cam = cam_resized.squeeze().numpy()
 
-        plt.figure(figsize=(10, 4))
-        plt.imshow(log_spec.numpy(), aspect="auto", origin="lower", cmap="viridis")
-        plt.imshow(cam, aspect="auto", origin="lower", cmap="jet", alpha=0.5)
-        plt.axis("off")
-        plt.tight_layout()
-        plt.savefig(out_png_path, bbox_inches="tight", pad_inches=0)
-        plt.close()
+        # Figure avoids pyplot's global state, which is not thread-safe and leaks figures.
+        fig = Figure(figsize=(10, 4))
+        ax = fig.add_subplot()
+        ax.imshow(log_spec.numpy(), aspect="auto", origin="lower", cmap="viridis")
+        ax.imshow(cam, aspect="auto", origin="lower", cmap="jet", alpha=0.5)
+        ax.axis("off")
+        fig.tight_layout()
+        fig.savefig(out_png_path, bbox_inches="tight", pad_inches=0)
 
         return out_png_path
 
-    def _generate_insights(self, segment_predictions, overall_prob, threshold):
-        insights = []
-        if not segment_predictions:
-            return ["Brak danych do analizy odcinkowej."]
-
-        if overall_prob > max(0.85, threshold + 0.35):
-            insights.append(
-                "Całe nagranie wykazuje spójne, bardzo wysokie parametry syntezy AI - "
-                "model wskazuje na mocną ingerencję lub całkowite wygenerowanie głosu."
-            )
-        elif overall_prob < min(0.15, threshold - 0.35):
-            insights.append(
-                "Sygnał audio jest w pełni naturalny, nie wykryto żadnych śladów modulacji AI."
-            )
-
-        fake_segments = [s for s in segment_predictions if s["prob_fake"] > threshold]
-
-        if fake_segments and overall_prob <= max(0.85, threshold + 0.35):
-            clusters = []
-            current_cluster = [fake_segments[0]]
-            for s in fake_segments[1:]:
-                last_s = current_cluster[-1]
-                if s["start_time"] - last_s["start_time"] <= HOP_SEC + 0.1:
-                    current_cluster.append(s)
-                else:
-                    clusters.append(current_cluster)
-                    current_cluster = [s]
-            clusters.append(current_cluster)
-
-            biggest_cluster = max(clusters, key=len)
-            start_time = biggest_cluster[0]["start_time"]
-            end_time = biggest_cluster[-1]["end_time"]
-
-            if len(biggest_cluster) >= 3:
-                insights.append(
-                    f"Najwyższe stężenie cech deepfake występuje w fragmencie nagrania "
-                    f"od {start_time:.1f}s do {end_time:.1f}s."
-                )
-            elif len(fake_segments) <= 3 and overall_prob < threshold:
-                peak = max(fake_segments, key=lambda x: x["prob_fake"])
-                insights.append(
-                    f"Nagranie brzmi w większości naturalnie, jednak zidentyfikowano krótkie, "
-                    f"podejrzane artefakty w okolicy {peak['start_time']:.1f}s - {peak['end_time']:.1f}s."
-                )
-
-        if not insights:
-            insights.append(
-                "Analiza wykazuje niejednoznaczne cechy - zalecana dodatkowa weryfikacja."
-            )
-
-        return insights
+    def _try_gradcam(self, audio_chunk_16k, out_png_path):
+        # The heatmap is explanatory; its failure must not discard a computed verdict.
+        try:
+            self.generate_gradcam(audio_chunk_16k, out_png_path)
+        except Exception:
+            log.exception("gradcam_failed")
+            if os.path.exists(out_png_path):
+                os.remove(out_png_path)
 
     @INFERENCE_TIME.time()
     def analyze(self, file_path, mode="accurate", progress_callback=None):
         start_analysis = time.time()
 
         threshold = DECISION_THRESHOLD
-        calibration_bias = (
-            LCNN_CALIBRATION_BIAS if mode == "fast" else ENSEMBLE_CALIBRATION_BIAS
-        )
+        calibration_bias = LCNN_CALIBRATION_BIAS if mode == "fast" else ENSEMBLE_CALIBRATION_BIAS
 
         # Stage values are the contract set (amqp-messages.md): LOADING / PREPROCESSING /
         # INFERENCE / POSTPROCESSING — clients switch on them, no detector-specific names.
@@ -323,19 +371,20 @@ class AudioInference:
         # Derive temp paths from file_path (carries the analysis id) — fixed /tmp names would
         # collide between concurrent tasks (prefetch > 1 or a second worker in one container).
         path_16k = f"{file_path}_16k.wav"
-        self._extract_audio(file_path, SAMPLE_RATE, path_16k)
-
-        if progress_callback:
-            progress_callback(10, "PREPROCESSING")
-
-        wav_16k = self._load_wav(path_16k)
-        if os.path.exists(path_16k):
-            os.remove(path_16k)
+        self._check_duration(file_path)
+        try:
+            self._extract_audio(file_path, SAMPLE_RATE, path_16k)
+            if progress_callback:
+                progress_callback(10, "PREPROCESSING")
+            wav_16k = np.asarray(self._load_wav(path_16k), dtype=np.float32).reshape(-1)
+        finally:
+            if os.path.exists(path_16k):
+                os.remove(path_16k)
 
         n = len(wav_16k)
         duration_sec = n / float(SAMPLE_RATE)
 
-        # 1.0 s timeline positions (keeps frontend progress bar & timeline resolution identical),
+        # 1.0 s timeline positions (keeps frontend progress bar & timeline resolution consistent),
         # each evaluated with a centered 3.0 s context window so model accuracy is preserved.
         if n <= HOP_SAMPLES:
             num_segments = 1
@@ -394,7 +443,7 @@ class AudioInference:
                 {
                     "start_time": start_time,
                     "end_time": end_time,
-                    "prob_fake": round(final_prob, 4),
+                    "raw_prob_fake": final_prob,
                 }
             )
 
@@ -409,62 +458,38 @@ class AudioInference:
                     {"current_segment": sec + 1, "total_segments": num_segments},
                 )
 
-        # Fallback for very quiet but non-silent recordings where every 1 s slot fell below VAD:
-        # both WavLM and LCNN standardize input amplitude internally, so we can still classify.
-        if not segment_predictions and n > 0 and float(np.max(np.abs(wav_16k))) > 1e-5:
-            if n <= WINDOW_SAMPLES:
-                win_start = 0
-                chunk_3s = _pad_or_crop_3s(wav_16k)
-            else:
-                win_start = (n - WINDOW_SAMPLES) // 2
-                chunk_3s = wav_16k[win_start : win_start + WINDOW_SAMPLES]
-            final_prob, raw_logit = self._predict_window(chunk_3s, mode)
-            evaluated_windows.append((win_start, final_prob, raw_logit))
-            segment_predictions.append(
-                {
-                    "start_time": 0.0,
-                    "end_time": round(max(duration_sec, 0.1), 2),
-                    "prob_fake": round(final_prob, 4),
-                }
-            )
-            worst_chunk_16k = chunk_3s
+        # Reject absent model evidence (NoSpeechError) before emitting completion progress or artifacts.
+        raw_overall = _aggregate_window_scores(evaluated_windows, threshold)
+        result = build_audio_result(
+            segment_predictions,
+            threshold,
+            mode,
+            raw_score=raw_overall,
+            model_version=f"v2.0.0-{mode}",
+            cluster_gap_seconds=HOP_SEC + 0.1,
+        )
 
         gradcam_path = f"{file_path}_gradcam.png"
         if worst_chunk_16k is not None:
             if progress_callback:
                 progress_callback(95, "POSTPROCESSING")
-            generated = self.generate_gradcam(worst_chunk_16k, gradcam_path)
-            if generated is None:
-                gradcam_path = ""
+            self._try_gradcam(worst_chunk_16k, gradcam_path)
 
         if progress_callback:
             progress_callback(100, "POSTPROCESSING")
 
-        overall_prob = _aggregate_window_scores(evaluated_windows, threshold)
-        insights = self._generate_insights(segment_predictions, overall_prob, threshold)
-        end_analysis = time.time()
-
-        result = {
-            "prob_fake": round(overall_prob, 4),
-            "verdict": "FAKE" if overall_prob > threshold else "REAL",
-            "confidence": round(
-                abs(overall_prob - threshold) / max(threshold, 1.0 - threshold), 4
-            ),
-            "model_version": f"v2.0.0-{mode}",
-            "metadata": {
+        # A failed heatmap must not leave a local path in the published result.
+        if os.path.exists(gradcam_path):
+            result["local_gradcam_path"] = gradcam_path
+        result["metadata"].update(
+            {
                 "duration_seconds": round(duration_sec, 2),
-                "analysis_time_seconds": round(end_analysis - start_analysis, 2),
+                "analysis_time_seconds": round(time.time() - start_analysis, 2),
                 "segments_processed": num_segments,
                 "unique_windows_evaluated": len(evaluated_windows),
                 "window_seconds": WINDOW_SEC,
                 "hop_seconds": HOP_SEC,
-                "segment_predictions": segment_predictions,
-                "insights": insights,
-                "threshold_used": threshold,
                 "calibration_bias": calibration_bias,
-                "mode_used": mode,
-            },
-        }
-        if gradcam_path:
-            result["local_gradcam_path"] = gradcam_path
+            }
+        )
         return result

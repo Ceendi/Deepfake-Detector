@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.redis.OptionalRedisOperations;
+
+import java.time.Duration;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Optional;
@@ -16,14 +18,13 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Spy;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
 import com.deepfake.orchestrator.cache.AnalysisCache;
 import com.deepfake.orchestrator.dto.sse.AnalysisProgressEvent;
@@ -33,6 +34,7 @@ import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
+import com.deepfake.orchestrator.repository.AnalysisTaskOutboxRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
 /**
@@ -46,7 +48,7 @@ class AnalysisServiceSsePushTest {
     @Mock
     AnalysisRepository repository;
     @Mock
-    RabbitTemplate rabbitTemplate;
+    AnalysisTaskOutboxRepository outbox;
     @Mock
     StringRedisTemplate redis;
     @Mock
@@ -59,6 +61,12 @@ class AnalysisServiceSsePushTest {
     IdempotencyGuard idempotency;
     @Mock
     AnalysisMetrics metrics;
+    @Spy
+    OptionalRedisOperations optionalRedis =
+            new OptionalRedisOperations(Duration.ofSeconds(2));
+
+    @Mock ArtifactCleanupStore artifactCleanup;
+
     @InjectMocks
     AnalysisService service;
 
@@ -66,10 +74,7 @@ class AnalysisServiceSsePushTest {
 
     @Test
     void handleProgressPushesProgressEvent() {
-        when(repository.recordProgress(eq(id), eq(AnalysisStatus.PROCESSING), any(), any())).thenReturn(1);
-        @SuppressWarnings("unchecked")
-        ValueOperations<String, String> ops = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(ops);
+        when(repository.recordProgress(eq(id), eq(AnalysisStatus.PROCESSING), any(), any(), eq("video"))).thenReturn(1);
 
         service.handleProgress(Map.of(
                 "analysis_id", id.toString(), "source", "video",
@@ -97,13 +102,12 @@ class AnalysisServiceSsePushTest {
 
         InOrder ordered = inOrder(streams);
         ordered.verify(streams).sendResult(eq(id), any(AnalysisResultEvent.class));
-        ordered.verify(streams).complete(id);
     }
 
     @Test
     void failedResultPushesResultThenCompletes() {
         givenAnalysis(AnalysisType.VIDEO, null, null);
-        when(repository.failIfActive(eq(id), eq(AnalysisStatus.FAILED), any(), any(), any())).thenReturn(1);
+        when(repository.failSourceIfUnaccepted(eq(id), eq("video"), eq(AnalysisStatus.FAILED), any(), any(), any())).thenReturn(1);
 
         service.handleResult(Map.of(
                 "analysis_id", id.toString(), "source", "video", "status", "FAILED",
@@ -111,7 +115,6 @@ class AnalysisServiceSsePushTest {
 
         InOrder ordered = inOrder(streams);
         ordered.verify(streams).sendResult(eq(id), any(AnalysisResultEvent.class));
-        ordered.verify(streams).complete(id);
     }
 
     @Test
@@ -125,7 +128,6 @@ class AnalysisServiceSsePushTest {
 
         verify(repository, never()).complete(any(), any(), any(), any(), any(), any());
         verify(streams, never()).sendResult(any(), any());
-        verify(streams, never()).complete(any());
     }
 
     // The CAS write/complete is mocked, so seed the probs the post-write fresh read would observe.

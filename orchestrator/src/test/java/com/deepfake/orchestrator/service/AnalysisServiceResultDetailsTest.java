@@ -7,6 +7,9 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.redis.OptionalRedisOperations;
+
+import java.time.Duration;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -15,12 +18,12 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Spy;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import com.deepfake.orchestrator.cache.AnalysisCache;
@@ -29,6 +32,7 @@ import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
+import com.deepfake.orchestrator.repository.AnalysisTaskOutboxRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
 /**
@@ -39,13 +43,19 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 class AnalysisServiceResultDetailsTest {
 
     @Mock AnalysisRepository repository;
-    @Mock RabbitTemplate rabbitTemplate;
+    @Mock AnalysisTaskOutboxRepository outbox;
     @Mock StringRedisTemplate redis;
     @Mock AnalysisCache cache;
     @Mock AnalysisStreamRegistry streams;
     @Mock BackpressureGuard backpressure;
     @Mock IdempotencyGuard idempotency;
     @Mock AnalysisMetrics metrics;
+    @Spy
+    OptionalRedisOperations optionalRedis =
+            new OptionalRedisOperations(Duration.ofSeconds(2));
+
+    @Mock ArtifactCleanupStore artifactCleanup;
+
     @InjectMocks AnalysisService service;
 
     @Captor
@@ -72,6 +82,26 @@ class AnalysisServiceResultDetailsTest {
                 .containsEntry("modelVersion", "v1.2.0-fast")
                 .containsEntry("gradcamKeys", List.of(id + "/audio/gradcam.png"))
                 .containsEntry("metadata", Map.of("insights", List.of("podejrzane artefakty")));
+    }
+
+    @Test
+    void foreignGradcamKeysAreNotPersisted() {
+        // A persisted key authorizes its download and is reclaimed on delete; another analysis's
+        // or source's object must never become part of this result.
+        givenActiveAnalysis(AnalysisType.VIDEO);
+        when(repository.writeVideoProb(eq(id), any(), any(), any(), any())).thenReturn(1);
+        String own = id + "/video/gradcam_frame_00_" + "a".repeat(32) + ".png";
+
+        service.handleResult(Map.of(
+                "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
+                "result", Map.of(
+                        "prob_fake", "0.42",
+                        "gradcam_keys", List.of(own, UUID.randomUUID() + "/video/x.png",
+                                id + "/audio/x.png", id + "/video/../x.png"))));
+
+        verify(repository).writeVideoProb(eq(id), eq(new BigDecimal("0.42")),
+                detailsCaptor.capture(), any(), any());
+        assertThat(detailsCaptor.getValue()).containsEntry("gradcamKeys", List.of(own));
     }
 
     @Test

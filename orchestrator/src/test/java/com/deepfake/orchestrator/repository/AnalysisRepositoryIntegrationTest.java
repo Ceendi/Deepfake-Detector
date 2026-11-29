@@ -25,7 +25,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -47,7 +47,7 @@ import com.deepfake.orchestrator.entity.AnalysisType;
 class AnalysisRepositoryIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:18.4-alpine");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -85,7 +85,8 @@ class AnalysisRepositoryIntegrationTest {
     // that's the write path handleResult actually uses.
     @Test
     void writeAudioProbPersistsDetailsJsonb() {
-        UUID id = persist("alice", Instant.now());
+        UUID id = em.persistFlushFind(Analysis.builder().userId("alice").fileId("f")
+                .fileKey("k").type(AnalysisType.AUDIO).build()).getId();
         Map<String, Object> details = Map.of(
                 "modelVersion", "v1.2.0-fast",
                 "gradcamKeys", List.of(id + "/audio/gradcam.png"),

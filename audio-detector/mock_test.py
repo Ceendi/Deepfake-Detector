@@ -1,12 +1,13 @@
+import argparse
 import json
-import uuid
-import pika
-import boto3
-import numpy as np
-import soundfile as sf
 import os
 import sys
-import argparse
+import uuid
+
+import boto3
+import numpy as np
+import pika
+import soundfile as sf
 from botocore.client import Config
 
 s3_key = os.environ.get("S3_ADMIN_KEY", "minioadmin")
@@ -55,7 +56,7 @@ file_key = f"{analysis_id}.wav"
 try:
     s3.upload_file(local_file, bucket_name, file_key)
     print(f" -> Pomyślnie wgrano fałszywe nagranie jako {file_key} do wiadra {bucket_name}")
-except Exception as e:
+except Exception as e:  # noqa: BLE001
     print(
         f" -> BŁĄD S3: Nie udało się wgrać pliku. Upewnij się, że odpalasz skrypt przez 'infisical run' i dockery działają. Szegóły: {e}"
     )
@@ -98,7 +99,7 @@ try:
     ch.basic_consume(queue=tmp_queue, on_message_callback=callback, auto_ack=True)
     ch.start_consuming()
     conn.close()
-except Exception as e:
+except Exception as e:  # noqa: BLE001
     print(f" -> BŁĄD RabbitMQ: {e}")
 if not is_custom and os.path.exists(local_file):
     os.remove(local_file)

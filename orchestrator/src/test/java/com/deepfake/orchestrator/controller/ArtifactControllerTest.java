@@ -27,7 +27,9 @@ import com.deepfake.orchestrator.config.WebConfig;
 import com.deepfake.orchestrator.report.ReportPdfService;
 import com.deepfake.orchestrator.security.CurrentUserArgumentResolver;
 import com.deepfake.orchestrator.security.JwtRoleConverter;
+import com.deepfake.orchestrator.service.AnalysisDeletionService;
 import com.deepfake.orchestrator.service.AnalysisService;
+import com.deepfake.orchestrator.service.AnalysisCreationService;
 import com.deepfake.orchestrator.service.ArtifactService;
 
 /**
@@ -45,6 +47,12 @@ class ArtifactControllerTest {
 
     @MockitoBean
     AnalysisService service;
+
+    @MockitoBean
+    AnalysisCreationService creationService;
+
+    @MockitoBean
+    AnalysisDeletionService deletionService;
 
     @MockitoBean
     ArtifactService artifactService;

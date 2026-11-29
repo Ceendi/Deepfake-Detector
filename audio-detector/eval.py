@@ -32,7 +32,7 @@ DEFAULT_DATASET_CSV = os.path.join("training", "data", "splits", "asvspoof_eval.
 def compute_eer(y_true, y_score):
     fpr, tpr, thresholds = roc_curve(y_true, y_score)
     fnr = 1 - tpr
-    idx = np.nanargmin(np.absolute((fnr - fpr)))
+    idx = np.nanargmin(np.absolute(fnr - fpr))
     eer_threshold = thresholds[idx]
     eer = (fpr[idx] + fnr[idx]) / 2.0
     return float(eer), float(eer_threshold)

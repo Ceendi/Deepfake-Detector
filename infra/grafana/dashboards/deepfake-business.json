@@ -4,7 +4,7 @@
   "tags": ["deepfake", "d3"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 6,
   "refresh": "10s",
   "time": { "from": "now-1h", "to": "now" },
   "panels": [
@@ -30,12 +30,12 @@
       "title": "Cache hit ratio",
       "gridPos": { "h": 8, "w": 6, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1, "noValue": "No lookups in 5 min" }, "overrides": [] },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(cache_requests_total{result=\"hit\"}[5m])) / sum(rate(cache_requests_total[5m]))"
+          "expr": "sum(rate(cache_requests_total{result=\"hit\"}[5m])) / (sum(rate(cache_requests_total[5m])) > 0)"
         }
       ]
     },
@@ -57,15 +57,15 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Analysis duration avg (by type)",
+      "title": "Analysis duration p95 (by type)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "fieldConfig": { "defaults": { "unit": "s", "noValue": "No completed analysis in 5 min", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (type) (rate(analysis_duration_seconds_sum[5m])) / sum by (type) (rate(analysis_duration_seconds_count[5m]))",
+          "expr": "histogram_quantile(0.95, sum by (le, type) (rate(analysis_duration_seconds_bucket[5m]))) and on(type) (sum by (type) (rate(analysis_duration_seconds_count[5m])) > 0)",
           "legendFormat": "{{type}}"
         }
       ]
@@ -73,16 +73,16 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "HTTP server latency avg (Actuator)",
+      "title": "HTTP API latency p95 (by service, excl. SSE and actuator)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "fieldConfig": { "defaults": { "unit": "s", "noValue": "No API request in 5 min", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
       "targets": [
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(http_server_requests_seconds_sum{job=\"orchestrator\"}[5m])) / sum(rate(http_server_requests_seconds_count{job=\"orchestrator\"}[5m]))",
-          "legendFormat": "orchestrator"
+          "expr": "histogram_quantile(0.95, sum by (le, job) (rate(http_server_requests_seconds_bucket{job=~\"orchestrator|file-service|gateway\",uri!~\"/actuator.*|.*/stream\"}[5m]))) and on(job) (sum by (job) (rate(http_server_requests_seconds_count{job=~\"orchestrator|file-service|gateway\",uri!~\"/actuator.*|.*/stream\"}[5m])) > 0)",
+          "legendFormat": "{{job}}"
         }
       ]
     },
@@ -127,6 +127,181 @@
         { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(analyses_dlq_total[5m]))", "legendFormat": "DLQ failures" },
         { "refId": "B", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(analyses_stuck_recovered_total[5m]))", "legendFormat": "stuck recovered" },
         { "refId": "C", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(rate(amqp_listener_retries_total[5m]))", "legendFormat": "listener retries" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Analyses deleted by owner (by status)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "min": 0, "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (status) (rate(analyses_deleted_total[5m]))", "legendFormat": "{{status}}" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Gateway Redis rate limiter — degraded requests by route",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "min": 0, "unit": "reqps", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (route) (rate(gateway_ratelimiter_degraded_total[5m]))", "legendFormat": "{{route}}" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Detector inference and outcomes",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Detector inference p95",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 41
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "noValue": "No detector task in 5 min (ml profile)",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(inference_latency_seconds_bucket{job=\"video-detector\"}[5m]))) and on() (sum(rate(inference_latency_seconds_count{job=\"video-detector\"}[5m])) > 0)",
+          "legendFormat": "video"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(audio_inference_duration_seconds_bucket{job=\"audio-detector\"}[5m]))) and on() (sum(rate(audio_inference_duration_seconds_count{job=\"audio-detector\"}[5m])) > 0)",
+          "legendFormat": "audio"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Detector outcomes",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 41
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "noValue": "No detector scraped (ml profile)",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (outcome) (rate(detector_results_total{job=\"video-detector\"}[5m]))",
+          "legendFormat": "video {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (status) (rate(audio_processed_total{job=\"audio-detector\"}[5m]))",
+          "legendFormat": "audio {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "File lifecycle \u2014 purged and orphan objects (last hour)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(files_purged_total[1h]))",
+          "legendFormat": "purged uploads"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(files_orphans_reclaimed_total[1h]))",
+          "legendFormat": "reclaimed orphan objects"
+        }
       ]
     }
   ]

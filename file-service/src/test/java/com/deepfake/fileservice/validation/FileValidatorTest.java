@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
@@ -41,6 +43,38 @@ class FileValidatorTest {
 
     private FileValidator validator() {
         return new FileValidator(mediaProbe);
+    }
+
+    @Test void mediaErrorsHaveStableCodesAndKeepLegacyText() throws IOException {
+        Path file = write("codes.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1801.0)));
+        assertThatThrownBy(() -> validator().validate(file))
+                .hasMessageStartingWith("[MEDIA_TOO_LONG] media duration exceeds");
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("webm", 1.0)));
+        assertThatThrownBy(() -> validator().validate(file))
+                .hasMessageStartingWith("[UNSUPPORTED_MEDIA] unsupported container format");
+        when(mediaProbe.probe(any())).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> validator().validate(file))
+                .hasMessageStartingWith("[UNSUPPORTED_MEDIA] not a valid media container");
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", Double.NaN)));
+        assertThatThrownBy(() -> validator().validate(file))
+                .hasMessageStartingWith("[INVALID_MEDIA_DURATION] invalid media duration");
+        assertThatThrownBy(() -> validator().validate(write("text", new byte[] {1, 2, 3})))
+                .hasMessageStartingWith("[UNSUPPORTED_MEDIA] unsupported media type");
+    }
+
+    @Test
+    void rejectsResolutionAbove4kAndAcceptsBothOrientationsAtBoundary() throws IOException {
+        Path file = write("resolution.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1.0, 8294401)));
+        assertThatThrownBy(() -> validator().validate(file)).isInstanceOf(InvalidFileException.class)
+                .hasMessage("[MEDIA_RESOLUTION_TOO_HIGH] Rozdzielczość nagrania jest za wysoka (maks. 4K).");
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1.0, 3840L * 2160)));
+        assertThat(validator().validate(file)).isNotNull();
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1.0, 2160L * 3840)));
+        assertThat(validator().validate(file)).isNotNull();
+        assertThatThrownBy(() -> new FileValidator(mediaProbe, 1800, 100).validate(file))
+                .isInstanceOf(InvalidFileException.class);
     }
 
     @Test
@@ -81,6 +115,52 @@ class FileValidatorTest {
         assertThatThrownBy(() -> validator().validate(file))
                 .isInstanceOf(InvalidFileException.class)
                 .hasMessageContaining("unsupported container format");
+    }
+
+    @Test
+    void rejectsMediaOverThirtyMinutes() throws IOException {
+        Path file = write("long.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1800.001)));
+        assertThatThrownBy(() -> validator().validate(file))
+                .isInstanceOf(InvalidFileException.class).hasMessageContaining("duration");
+    }
+
+    @Test
+    void acceptsMediaAtDurationLimit() throws IOException {
+        Path file = write("boundary.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 1800.0)));
+        assertThat(validator().validate(file).durationSeconds()).isEqualTo(1800.0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {-1, Double.NaN, Double.POSITIVE_INFINITY})
+    void rejectsInvalidDuration(double duration) throws IOException {
+        Path file = write("invalid.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", duration)));
+        assertThatThrownBy(() -> validator().validate(file)).isInstanceOf(InvalidFileException.class);
+    }
+
+    @Test
+    void preservesUnknownDurationAcceptance() throws IOException {
+        Path file = write("unknown.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", null)));
+        assertThat(validator().validate(file).durationSeconds()).isNull();
+    }
+
+    @Test
+    void appliesConfiguredDurationLimit() throws IOException {
+        Path file = write("configured.mp4", MP4_MAGIC);
+        when(mediaProbe.probe(any())).thenReturn(Optional.of(new ProbeResult("mp4", 60.1)));
+        assertThatThrownBy(() -> new FileValidator(mediaProbe, 60).validate(file))
+                .isInstanceOf(InvalidFileException.class);
+        assertThat(new FileValidator(mediaProbe, 61).validate(file).durationSeconds()).isEqualTo(60.1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {0, -1, Double.NaN, Double.POSITIVE_INFINITY})
+    void rejectsInvalidConfiguredLimit(double limit) {
+        assertThatThrownBy(() -> new FileValidator(mediaProbe, limit))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private Path write(String name, byte[] bytes) throws IOException {

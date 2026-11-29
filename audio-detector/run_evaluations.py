@@ -55,7 +55,7 @@ def compute_eer(y_true, y_score):
         return np.nan, np.nan
     fpr, tpr, thresholds = roc_curve(y_true, y_score)
     fnr = 1 - tpr
-    idx = np.nanargmin(np.absolute((fnr - fpr)))
+    idx = np.nanargmin(np.absolute(fnr - fpr))
     eer_threshold = thresholds[idx]
     eer = (fpr[idx] + fnr[idx]) / 2.0
     return float(eer), float(eer_threshold)
@@ -74,7 +74,7 @@ def load_audio(file_path, target_sr=SAMPLE_RATE, window_sec=WINDOW_SEC):
         waveform = _RESAMPLERS[sr](waveform)
 
     signal = waveform.squeeze(0)
-    num_samples_needed = int(round(window_sec * target_sr))
+    num_samples_needed = round(window_sec * target_sr)
     current_samples = signal.shape[0]
 
     if current_samples > num_samples_needed:
@@ -99,7 +99,8 @@ def eval_predictor(predict_prob_fn, samples, window_sec=WINDOW_SEC):
             prob = predict_prob_fn(x)
             all_preds.append(prob)
             all_targets.append(target)
-        except Exception:
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"[WARN] Skipping {file_path}: {exc}")
             continue
 
     all_preds = np.array(all_preds, dtype=np.float64)
@@ -112,7 +113,7 @@ def eval_predictor(predict_prob_fn, samples, window_sec=WINDOW_SEC):
     f1 = float(f1_score(all_targets, binary_preds, zero_division=0)) if len(all_targets) > 0 else np.nan
     try:
         roc = float(roc_auc_score(all_targets, all_preds))
-    except Exception:
+    except ValueError:
         roc = np.nan
     eer, eer_thr = compute_eer(all_targets, all_preds)
 
@@ -124,7 +125,7 @@ def eval_predictor(predict_prob_fn, samples, window_sec=WINDOW_SEC):
         "roc_auc": roc,
         "eer": eer,
         "eer_threshold": eer_thr,
-        "num_samples": int(len(all_targets)),
+        "num_samples": len(all_targets),
     }
 
 

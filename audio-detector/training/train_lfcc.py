@@ -13,17 +13,20 @@ import argparse
 import ctypes
 import math
 import os
-import time
 from collections import defaultdict
 
 import lightning.pytorch as pl
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-import torchaudio
-from lightning.pytorch.callbacks import EarlyStopping, LearningRateMonitor, ModelCheckpoint, TQDMProgressBar
+from lightning.pytorch.callbacks import (
+    EarlyStopping,
+    LearningRateMonitor,
+    ModelCheckpoint,
+    TQDMProgressBar,
+)
 from sklearn.metrics import roc_curve
+from torch import nn
 
 try:
     from datasets_v2 import DeepfakeDataModuleV2
@@ -38,8 +41,8 @@ def set_below_normal_priority() -> None:
         try:
             handle = ctypes.windll.kernel32.GetCurrentProcess()
             ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)
-        except Exception:
-            pass
+        except (AttributeError, OSError):
+            return
 
 
 def compute_eer(y_true: np.ndarray, y_score: np.ndarray) -> float:

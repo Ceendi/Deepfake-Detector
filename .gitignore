@@ -19,6 +19,9 @@ Thumbs.db
 # Java
 target/
 *.jar
+frontend/dist_keycloak/
+frontend/build_keycloak/
+frontend/public/keycloakify-dev-resources/
 *.class
 
 # Python
@@ -52,6 +55,7 @@ tmp/
 # ML artifacts
 *.pt
 *.onnx
+*.onnx.data
 *.ckpt
 wandb/
 lightning_logs/
@@ -60,3 +64,6 @@ mlruns/
 # Data
 data/
 datasets/
+
+# Database dumps (private data, see SETUP.md)
+backups/

@@ -9,7 +9,6 @@ import time
 import numpy as np
 import onnxruntime as ort
 import torch
-
 from train_lfcc import LFCCLightningModule
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))

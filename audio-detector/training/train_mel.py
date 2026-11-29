@@ -1,13 +1,16 @@
 import os
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torchvision import models
+import sys
+
 import lightning.pytorch as pl
-from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar, EarlyStopping
-import torchaudio
-from sklearn.metrics import roc_curve
 import numpy as np
+import torch
+import torch.nn.functional as F
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, TQDMProgressBar
+from sklearn.metrics import roc_curve
+
+# Running this file as a script from training/ needs the project root for the shared model.
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.models.mel_cnn import MelCNN, MelResNetGRU  # noqa: F401  (re-exported)
 
 try:
     from datasets import ASVspoofDataModule
@@ -17,63 +20,20 @@ torch.set_float32_matmul_precision("high")
 
 
 def compute_eer(y_true, y_score):
-    fpr, tpr, thresholds = roc_curve(y_true, y_score)
+    fpr, tpr, _thresholds = roc_curve(y_true, y_score)
     fnr = 1 - tpr
-    idx = np.nanargmin(np.absolute((fnr - fpr)))
+    idx = np.nanargmin(np.absolute(fnr - fpr))
     eer = fpr[idx]
     return eer
 
 
-class MelResNetGRU(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.resnet = models.resnet18(weights=None)
-        self.resnet.conv1 = nn.Conv2d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)
-        self.gru = nn.GRU(input_size=512, hidden_size=64, bidirectional=True, batch_first=True)
-        self.dropout = nn.Dropout(0.3)
-        self.classifier = nn.Linear(128, 1)
-
-    def forward(self, x):
-        x = self.resnet.conv1(x)
-        x = self.resnet.bn1(x)
-        x = self.resnet.relu(x)
-        x = self.resnet.maxpool(x)
-        x = self.resnet.layer1(x)
-        x = self.resnet.layer2(x)
-        x = self.resnet.layer3(x)
-        x = self.resnet.layer4(x)
-        x = F.adaptive_avg_pool2d(x, (1, None))
-        x = x.squeeze(2)
-        x = x.permute(0, 2, 1)
-        x, _ = self.gru(x)
-        x = x.mean(dim=1)
-        x = self.dropout(x)
-        x = self.classifier(x)
-        return x
-
-
-class MelCNNLightningModule(pl.LightningModule):
+# MelCNN first: its forward wins and its attribute names keep checkpoint keys unchanged.
+class MelCNNLightningModule(MelCNN, pl.LightningModule):
     def __init__(self, learning_rate=1e-3):
         super().__init__()
         self.save_hyperparameters()
-        self.model = MelResNetGRU()
         self.learning_rate = learning_rate
-        self.mel_transform = torchaudio.transforms.MelSpectrogram(
-            sample_rate=16000, n_fft=2048, hop_length=512, n_mels=128
-        )
-        self.amp_to_db = torchaudio.transforms.AmplitudeToDB()
         self.validation_step_outputs = []
-
-    def forward(self, x):
-        if x.dim() == 1:
-            x = x.unsqueeze(0)
-        mean = x.mean(dim=-1, keepdim=True)
-        std = x.std(dim=-1, keepdim=True)
-        x = (x - mean) / (std + 1e-7)
-        mel = self.mel_transform(x)
-        mel_db = self.amp_to_db(mel)
-        mel_db = mel_db.unsqueeze(1)
-        return self.model(mel_db)
 
     def training_step(self, batch, batch_idx):
         x, y = batch
@@ -129,7 +89,7 @@ if __name__ == "__main__":
     if not torch.cuda.is_available():
         print("BŁĄD: Karta graficzna (GPU) nie została wykryta! Trening modelu Mel-CNN wymaga GPU.")
         print("Przerwanie działania skryptu.")
-        exit(1)
+        sys.exit(1)
     SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
     DATA_ROOT = os.path.join(SCRIPT_DIR, "data/archive/LA/LA")
     EXTRA_FAKE_DIR = os.path.join(SCRIPT_DIR, "data/generated_audio")

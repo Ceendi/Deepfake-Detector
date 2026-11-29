@@ -1,19 +1,11 @@
 name: Security scan (Trivy)
 
-# Warning-only: this workflow scans every image referenced from the dev and
-# prod compose files for HIGH/CRITICAL CVEs and posts a summary to the PR.
-# It deliberately does NOT fail the build — base images carry 0-days for
-# weeks before patches land, and we don't want to block PRs on upstream
-# vendor timelines. Once the application services exist and we control
-# their Dockerfiles directly, switch this workflow's `exit-code` to 1 for
-# the application images.
+# Scan every explicitly named Compose image, including locally built infrastructure.
+# Unaccepted CRITICAL findings block CI. HIGH findings remain visible in JSON, summaries and
+# Code Scanning, including advisories without a vendor fix.
 
 on:
   pull_request:
-    paths:
-      - "docker-compose.yml"
-      - "**/Dockerfile"
-      - ".github/workflows/security-scan.yml"
   push:
     branches: [main]
   schedule:
@@ -26,14 +18,33 @@ permissions: {}
 
 concurrency:
   group: security-scan-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=""
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') || files=""
+          fi
+          printf '%s\n' "$files" | python3 infra/ci/workflow_scope.py security-scan >> "$GITHUB_OUTPUT"
+
   list-images:
-    # Single source of truth: docker-compose.yml. We ask Compose itself which
-    # images would be pulled (`docker compose config --images`) and feed that
-    # list into the scan matrix. This means dev and scan can never drift —
-    # bumping a tag in compose automatically rescopes the scan.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    needs: changes
+    # Services are stable scan identities even when image versions change.
     name: Enumerate compose images
     runs-on: ubuntu-latest
     permissions:
@@ -42,11 +53,11 @@ jobs:
       images: ${{ steps.collect.outputs.images }}
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Collect images from compose
         id: collect
@@ -54,21 +65,24 @@ jobs:
           # `docker compose config` interpolates ${VAR} from env. CI runners
           # don't have `.env`, so without copying it from `.env.example` Compose
           # will fail on services that have `env_file: [.env]` hardcoded.
-          cp .env.example .env || touch .env
-          IMAGES=$(docker compose \
-            --env-file .env.example \
-            --profile core --profile auth --profile ml --profile monitoring \
-            config --format json | jq -r '.services | to_entries[] | select(.value.build == null) | .value.image' | sort -u | jq -R . | jq -s -c)
+          cp .env.example .env
+          # Services sharing one image (postgres + keycloak-db) are scanned once, under the
+          # alphabetically first service name, so the Code Scanning category stays stable.
+          IMAGES=$(docker compose --env-file .env.example --profile '*' config --format json |
+            jq -c '[.services | to_entries[] | select(.value.image != null) |
+              {service: .key, image: .value.image, build: (.value.build != null)}] |
+              sort_by(.service) | unique_by(.image) | sort_by(.service)')
           if [ "$IMAGES" = "[]" ] || [ -z "$IMAGES" ]; then
             echo "::error::No images extracted from compose. Aborting scan." >&2
             exit 1
           fi
           echo "images=$IMAGES" >> "$GITHUB_OUTPUT"
-          echo "Will scan:"; echo "$IMAGES" | jq -r '.[]'
+          echo "$IMAGES" | jq -r '.[].image'
 
   scan-images:
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.list-images.result == 'success' }}
     name: Scan compose images
-    needs: list-images
+    needs: [changes, list-images]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -76,47 +90,71 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJson(needs.list-images.outputs.images) }}
+        include: ${{ fromJson(needs.list-images.outputs.images) }}
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
 
+
+      - name: Build Compose image when needed
+        if: matrix.build
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          cp .env.example .env
+          docker compose --env-file .env.example --profile '*' build "$SERVICE"
 
       - name: Run Trivy vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.75.0
           image-ref: ${{ matrix.image }}
-          format: table
+          format: json
+          output: trivy.json
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "0" # warning-only; flip to "1" once we own Dockerfiles
+          ignore-unfixed: false
+          exit-code: "0"
           vuln-type: "os,library"
 
+      - name: Publish full scan artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-${{ matrix.service }}
+          path: trivy.json
+          if-no-files-found: error
+
+      - name: Summarize findings and reject critical vulnerabilities
+        run: python3 infra/security/report.py trivy.json --accepted-risks infra/security/accepted-risks.json
+
       - name: Run Trivy in SARIF mode (for Code Scanning)
+        if: ${{ !cancelled() && hashFiles('trivy.json') != '' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.75.0
           image-ref: ${{ matrix.image }}
           format: sarif
           output: trivy-${{ strategy.job-index }}.sarif
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          ignore-unfixed: false
 
       - name: Upload SARIF to Code Scanning
         # Fork PRs get a read-only GITHUB_TOKEN (security-events: write is denied regardless of the
         # permissions block), so the SARIF upload only runs on push or same-repo PRs. The scan above
         # still runs on fork PRs; only the Code Scanning upload is skipped.
         if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: github/codeql-action/upload-sarif@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
         with:
           sarif_file: trivy-${{ strategy.job-index }}.sarif
-          category: trivy-${{ matrix.image }}
+          category: trivy-compose-${{ matrix.service }}
 
   scan-config:
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    needs: changes
     name: Scan compose / Dockerfile config
     runs-on: ubuntu-latest
     permissions:
@@ -124,15 +162,16 @@ jobs:
       security-events: write
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trivy config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.75.0
           scan-type: config
           scan-ref: .
           format: table
@@ -142,6 +181,7 @@ jobs:
       - name: Trivy config scan (SARIF)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.75.0
           scan-type: config
           scan-ref: .
           format: sarif
@@ -151,33 +191,80 @@ jobs:
       - name: Upload config SARIF to Code Scanning
         # Skip on fork PRs (read-only token can't write security-events); see scan-images job.
         if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: github/codeql-action/upload-sarif@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
         with:
           sarif_file: trivy-config.sarif
           category: trivy-config
 
+  dismiss-orphaned-alerts:
+    # A removed or renamed service leaves its open alerts behind forever, because no new
+    # upload ever closes that category. Runs only after every scan of main succeeded, so a
+    # partial run cannot look like a missing category.
+    name: Close alerts from categories no longer scanned
+    needs: [changes, list-images, scan-images, scan-config]
+    if: ${{ success() && needs.changes.outputs.run != 'false' && (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Dismiss open Trivy alerts outside the current categories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ needs.list-images.outputs.images }}
+        run: |
+          expected=$(jq -c '[.[] | "trivy-compose-" + .service] + ["trivy-config"]' <<<"$IMAGES")
+          echo "Current categories: $expected"
+          echo "### Orphaned Code Scanning alerts" >> "$GITHUB_STEP_SUMMARY"
+          gh api --paginate             "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&tool_name=Trivy&per_page=100"             --jq '.[] | [.number, .most_recent_instance.category] | @tsv' |
+          while IFS=$'	' read -r number category; do
+            if ! jq -e --arg c "$category" 'index($c)' <<<"$expected" >/dev/null; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/code-scanning/alerts/$number"                 -f state=dismissed -f dismissed_reason="won't fix"                 -f dismissed_comment="Category $category is no longer scanned (service removed or renamed)."                 >/dev/null
+              echo "- dismissed #$number ($category)" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
   generate-sbom:
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    needs: changes
     name: Generate SBOM
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
 
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Generate SBOM with Syft
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           format: cyclonedx-json
           output-file: sbom.cdx.json
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
           path: sbom.cdx.json
           retention-days: 90
+
+  security-ok:
+    name: security-ok
+    if: always()
+    needs: [changes, list-images, scan-images, scan-config, dismiss-orphaned-alerts, generate-sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 infra/ci/check_jobs.py <<< "$NEEDS"

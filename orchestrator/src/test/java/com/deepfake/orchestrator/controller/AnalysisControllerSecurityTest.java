@@ -35,7 +35,9 @@ import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.report.ReportPdfService;
 import com.deepfake.orchestrator.security.CurrentUserArgumentResolver;
 import com.deepfake.orchestrator.security.JwtRoleConverter;
+import com.deepfake.orchestrator.service.AnalysisDeletionService;
 import com.deepfake.orchestrator.service.AnalysisService;
+import com.deepfake.orchestrator.service.AnalysisCreationService;
 import com.deepfake.orchestrator.service.ArtifactService;
 
 /**
@@ -53,6 +55,12 @@ class AnalysisControllerSecurityTest {
 
     @MockitoBean
     AnalysisService service;
+
+    @MockitoBean
+    AnalysisCreationService creationService;
+
+    @MockitoBean
+    AnalysisDeletionService deletionService;
 
     @MockitoBean
     ArtifactService artifactService;
@@ -106,17 +114,18 @@ class AnalysisControllerSecurityTest {
     }
 
     @Test
-    void createReturns201AndPassesJwtSubjectAsOwner() throws Exception {
+    void createWithFileIdAlonePassesVerifiedJwtAndIgnoresIdentityHeader() throws Exception {
         UUID id = UUID.randomUUID();
-        when(service.create(any(), eq("user-a"))).thenReturn(sample(id, "user-a"));
+        when(creationService.create(any(), eq("user-a"), eq("token"))).thenReturn(sample(id, "user-a"));
 
         mvc.perform(post("/api/analysis")
                         .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole()))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fileId\":\"file-1\",\"fileKey\":\"key-1\",\"type\":\"VIDEO\"}"))
+                        .header("X-User-ID", "user-b")
+                        .content("{\"fileId\":\"file-1\",\"type\":\"VIDEO\"}"))
                 .andExpect(status().isCreated());
 
-        verify(service).create(any(), eq("user-a"));
+        verify(creationService).create(any(), eq("user-a"), eq("token"));
     }
 
     @Test
@@ -155,10 +164,9 @@ class AnalysisControllerSecurityTest {
     }
 
     @Test
-    void openApiDocsPathIsPublic() throws Exception {
-        // Security must not reject the docs path with 401 (no springdoc handler in the slice,
-        // so the exact downstream status is irrelevant — only "not blocked by auth" matters).
-        mvc.perform(get("/v3/api-docs"))
-                .andExpect(r -> assertThat(r.getResponse().getStatus()).isNotEqualTo(401));
+    void openApiDocsPathRequiresAuthentication() throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/v3/api-docs").with(jwt()))
+                .andExpect(status().isNotFound());
     }
 }

@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Resolve the message path before switching to the frontend commitlint configuration.
+msg=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+cd "$(dirname "$0")/.." || exit 1
+npx --no -- commitlint --edit "$msg"

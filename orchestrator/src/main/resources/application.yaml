@@ -3,6 +3,10 @@ server:
 spring:
   application:
     name: orchestrator
+  task:
+    scheduling:
+      pool:
+        size: ${SCHEDULER_POOL_SIZE:2}
   security:
     oauth2:
       resourceserver:
@@ -13,8 +17,8 @@ spring:
           jwk-set-uri: ${JWK_SET_URI:http://localhost:8180/realms/deepfake/protocol/openid-connect/certs}
   datasource:
     url: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
-    username: ${POSTGRES_USER}
-    password: ${POSTGRES_PASSWORD}
+    username: ${ORCHESTRATOR_DB_USER}
+    password: ${ORCHESTRATOR_DB_PASSWORD}
     hikari:
       # Pool size env-overridable so the MO benchmark can A/B 10 vs 20 without a rebuild.
       maximum-pool-size: ${DB_POOL_MAX:20}
@@ -30,15 +34,22 @@ spring:
     enabled: true
     locations: classpath:db/migration
   data:
+    web:
+      pageable:
+        max-page-size: 100
     redis:
-      host: redis
-      port: 6379
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:250ms}
+      timeout: ${REDIS_COMMAND_TIMEOUT:250ms}
   rabbitmq:
     host: rabbitmq
     port: 5672
     username: ${RABBITMQ_USER}
     password: ${RABBITMQ_PASSWORD}
+    connection-timeout: 3s
+    channel-rpc-timeout: ${AMQP_CHANNEL_RPC_TIMEOUT:1s}
     publisher-confirm-type: correlated
     publisher-returns: true
     listener:
@@ -49,7 +60,8 @@ spring:
         prefetch: 1
         # Spans (traceId in MDC) for the consumer thread; reads traceparent off the message.
         observation-enabled: true
-        # Exhausted retries -> RepublishMessageRecoverer (RabbitConfig) -> analysis.results.dlq.
+        # Result retries end in confirmed results DLQ publication. Progress and terminal DLQs
+        # use their own policies in RabbitConfig.
         # max-retries counts REDELIVERIES (3 = 4 attempts total); SB 4.0 dropped max-attempts —
         # the old key binds nowhere and is silently ignored.
         retry:
@@ -61,44 +73,93 @@ spring:
 eureka:
   client:
     service-url:
-      defaultZone: http://eureka-server:8761/eureka/
+      defaultZone: ${EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE:http://${EUREKA_USER}:${EUREKA_PASSWORD}@eureka-server:8761/eureka/}
 storage:
   endpoint: ${S3_ENDPOINT:http://seaweedfs:8333}
   region: us-east-1
-  # Read-only identity scoped to analysis-artifacts (infra/seaweedfs/s3.json) — the orchestrator
+  # Identity scoped to analysis-artifacts — the orchestrator
   # serves Grad-CAM PNGs but must not be able to read user uploads. Dev defaults let the context
   # start without S3 (client construction is offline; calls fail-soft to 404/503 in the endpoint).
   access-key: ${S3_ORCHESTRATOR_KEY:dev-unset}
   secret-key: ${S3_ORCHESTRATOR_SECRET:dev-unset}
   artifacts-bucket: analysis-artifacts
+  artifact-max-bytes: ${ARTIFACT_MAX_BYTES:8388608}
+  artifact-call-timeout: ${ARTIFACT_STORAGE_CALL_TIMEOUT:5s}
+  artifact-attempt-timeout: ${ARTIFACT_STORAGE_ATTEMPT_TIMEOUT:2s}
+  artifact-connect-timeout: ${ARTIFACT_STORAGE_CONNECT_TIMEOUT:500ms}
+file-service:
+  base-url: ${FILE_SERVICE_BASE_URL:http://file-service:8081}
+  lookup-timeout: ${FILE_SERVICE_LOOKUP_TIMEOUT:2s}
 backpressure:
   # Max concurrent in-flight analyses before POST /api/analysis returns 429 (counts analyses, not
   # detector tasks). Env-overridable so load tests can trip it (e.g. =2 with dummy ML).
   max-inflight: ${BACKPRESSURE_MAX_INFLIGHT:20}
+  max-inflight-per-user: ${BACKPRESSURE_MAX_INFLIGHT_PER_USER:3}
   retry-after-seconds: ${BACKPRESSURE_RETRY_AFTER_SECONDS:5}
 reliability:
+  amqp:
+    confirm-timeout: ${AMQP_RECOVERY_CONFIRM_TIMEOUT:2s}
+    recovery-delay: ${AMQP_RECOVERY_DELAY:5s}
+    max-recovery-delay: ${AMQP_MAX_RECOVERY_DELAY:60s}
+  artifact-cleanup:
+    enabled: ${ARTIFACT_CLEANUP_ENABLED:true}
+    poll-interval-ms: ${ARTIFACT_CLEANUP_POLL_INTERVAL_MS:1000}
+    scan-interval-ms: ${ARTIFACT_CLEANUP_SCAN_INTERVAL_MS:60000}
+    batch-size: ${ARTIFACT_CLEANUP_BATCH_SIZE:10}
+    page-size: ${ARTIFACT_CLEANUP_PAGE_SIZE:1000}
+    orphan-age: ${ARTIFACT_CLEANUP_ORPHAN_AGE:24h}
+    lease: ${ARTIFACT_CLEANUP_LEASE:30s}
+    retry: ${ARTIFACT_CLEANUP_RETRY:5s}
+    max-retry: ${ARTIFACT_CLEANUP_MAX_RETRY:1h}
+  redis:
+    degraded-bypass: ${REDIS_DEGRADED_BYPASS:2s}
+  outbox:
+    enabled: ${RELIABILITY_OUTBOX_ENABLED:true}
+    poll-interval-ms: ${RELIABILITY_OUTBOX_POLL_INTERVAL_MS:1000}
+    confirm-timeout-ms: ${RELIABILITY_OUTBOX_CONFIRM_TIMEOUT_MS:5000}
+    retry-seconds: ${RELIABILITY_OUTBOX_RETRY_SECONDS:5}
+    dispatch-timeout-seconds: ${RELIABILITY_OUTBOX_DISPATCH_TIMEOUT_SECONDS:120}
+    batch-size: ${RELIABILITY_OUTBOX_BATCH_SIZE:20}
   idempotency:
     # TTL of the per-result dedup key (dedup:{id}:{source}); long enough to cover broker redeliveries.
     ttl-seconds: ${RELIABILITY_IDEMPOTENCY_TTL_SECONDS:900}
   stuck-job:
-    # An active analysis with no progress for this long is auto-failed. Lower it (e.g. =10) and kill a
-    # detector after POST to demo recovery; with dummy ML (~2s) nothing reaches it normally.
+    # Queue wait and total age are independent of the processing idle clock.
     threshold-seconds: ${RELIABILITY_STUCK_JOB_THRESHOLD_SECONDS:600}
+    queue-timeout-seconds: ${RELIABILITY_STUCK_JOB_QUEUE_TIMEOUT_SECONDS:1800}
+    max-age-seconds: ${RELIABILITY_STUCK_JOB_MAX_AGE_SECONDS:7200}
     scan-interval-ms: ${RELIABILITY_STUCK_JOB_SCAN_INTERVAL_MS:300000}
+    initial-delay: ${RELIABILITY_STUCK_JOB_INITIAL_DELAY:${reliability.stuck-job.threshold-seconds}s}
+security:
+  jwt:
+    allowed-clients: ${JWT_ALLOWED_CLIENTS:deepfake-web,deepfake-cli,deepfake-loadtest}
 management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        analysis.duration: true
+      maximum-expected-value:
+        http.server.requests: 10m
+        analysis.duration: 2h
   endpoints:
     web:
       exposure:
         include: health,info,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      show-components: when_authorized
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,amqpRecovery
   tracing:
     sampling:
       probability: 1.0          # dev: sample everything; prod → ~0.1
     # Gate EXPORT only. Tracer + Micrometer bridge stay ON, so traceId/spanId
-    # reach MDC/logs (D2). The OTLP collector (Tempo) lands with the monitoring
-    # profile (week 5); until then export is off so it can't spam a dead endpoint.
+    # reach MDC/logs (D2). Enable export when Tempo runs in the monitoring profile.
     export:
       enabled: ${OTEL_TRACING_EXPORT_ENABLED:false}
   opentelemetry:
@@ -116,3 +177,11 @@ management:
 logging:
   pattern:
     console: '%d{ISO8601} %-5level [%X{correlationId:-},%X{traceId:-},%X{spanId:-}] %logger{36} - %msg%n'
+app:
+  sse:
+    global-connections: ${SSE_GLOBAL_CONNECTIONS:128}
+    user-connections: ${SSE_USER_CONNECTIONS:4}
+    analysis-connections: ${SSE_ANALYSIS_CONNECTIONS:4}
+    lifetime: ${SSE_LIFETIME:10m}
+    heartbeat: ${SSE_HEARTBEAT:15s}
+    slow-write: ${SSE_SLOW_WRITE:5s}

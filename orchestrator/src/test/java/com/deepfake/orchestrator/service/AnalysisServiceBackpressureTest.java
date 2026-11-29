@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.redis.OptionalRedisOperations;
+
+import java.time.Duration;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Optional;
@@ -16,10 +18,10 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Spy;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import com.deepfake.orchestrator.cache.AnalysisCache;
@@ -33,16 +35,14 @@ import com.deepfake.orchestrator.repository.AnalysisRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
 /**
- * Backpressure accounting: create() reserves a slot (and persists nothing when rejected); a terminal
- * result frees exactly one slot, but a partial multi-task result does not.
+ * Admission rejects before persistence or publication. Terminal and partial results do not
+ * update an external capacity counter; transaction integration tests assert the database count.
  */
 @ExtendWith(MockitoExtension.class)
 class AnalysisServiceBackpressureTest {
 
     @Mock
     AnalysisRepository repository;
-    @Mock
-    RabbitTemplate rabbitTemplate;
     @Mock
     StringRedisTemplate redis;
     @Mock
@@ -55,6 +55,13 @@ class AnalysisServiceBackpressureTest {
     IdempotencyGuard idempotency;
     @Mock
     AnalysisMetrics metrics;
+    @Mock com.deepfake.orchestrator.repository.AnalysisTaskOutboxRepository outbox;
+    @Spy
+    OptionalRedisOperations optionalRedis =
+            new OptionalRedisOperations(Duration.ofSeconds(2));
+
+    @Mock ArtifactCleanupStore artifactCleanup;
+
     @InjectMocks
     AnalysisService service;
 
@@ -65,25 +72,25 @@ class AnalysisServiceBackpressureTest {
         when(repository.save(any())).thenReturn(
                 Analysis.builder().id(id).userId("alice").type(AnalysisType.VIDEO).build());
 
-        service.create(new CreateAnalysisRequest("f", "k", AnalysisType.VIDEO, null), "alice");
+        service.createResolved(new CreateAnalysisRequest("f", "k", AnalysisType.VIDEO, null), "alice");
 
-        verify(backpressure).acquire();
+        verify(backpressure).acquire("alice");
     }
 
     @Test
     void rejectionPersistsAndPublishesNothing() {
-        doThrow(new TooManyAnalysesException(21, 5)).when(backpressure).acquire();
+        doThrow(new TooManyAnalysesException(TooManyAnalysesException.Reason.GLOBAL_LIMIT, 20, 21, 5)).when(backpressure).acquire("alice");
 
         assertThatThrownBy(() ->
-                service.create(new CreateAnalysisRequest("f", "k", AnalysisType.VIDEO, null), "alice"))
+                service.createResolved(new CreateAnalysisRequest("f", "k", AnalysisType.VIDEO, null), "alice"))
                 .isInstanceOf(TooManyAnalysesException.class);
 
         verifyNoInteractions(repository);
-        verifyNoInteractions(rabbitTemplate);
+        verifyNoInteractions(outbox);
     }
 
     @Test
-    void completedResultReleasesSlot() {
+    void completedResultNeedsNoExternalCounterUpdate() {
         givenAnalysis(AnalysisType.VIDEO, new BigDecimal("0.8"), null);
         when(repository.writeVideoProb(eq(id), any(), any(), any(), any())).thenReturn(1);
         when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any())).thenReturn(1);
@@ -92,23 +99,23 @@ class AnalysisServiceBackpressureTest {
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
                 "result", Map.of("prob_fake", "0.8")));
 
-        verify(backpressure).release();
+        verifyNoInteractions(backpressure);
     }
 
     @Test
-    void failedResultReleasesSlot() {
+    void failedResultNeedsNoExternalCounterUpdate() {
         givenAnalysis(AnalysisType.VIDEO, null, null);
-        when(repository.failIfActive(eq(id), eq(AnalysisStatus.FAILED), any(), any(), any())).thenReturn(1);
+        when(repository.failSourceIfUnaccepted(eq(id), eq("video"), eq(AnalysisStatus.FAILED), any(), any(), any())).thenReturn(1);
 
         service.handleResult(Map.of(
                 "analysis_id", id.toString(), "source", "video", "status", "FAILED",
                 "error", Map.of("code", "X", "message", "boom")));
 
-        verify(backpressure).release();
+        verifyNoInteractions(backpressure);
     }
 
     @Test
-    void partialResultDoesNotReleaseUntilDone() {
+    void partialResultNeedsNoExternalCounterUpdate() {
         givenAnalysis(AnalysisType.FULL, new BigDecimal("0.7"), null); // still needs audio
         when(repository.writeVideoProb(eq(id), any(), any(), any(), any())).thenReturn(1);
 
@@ -116,7 +123,7 @@ class AnalysisServiceBackpressureTest {
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
                 "result", Map.of("prob_fake", "0.7")));
 
-        verify(backpressure, never()).release();
+        verifyNoInteractions(backpressure);
     }
 
     // The CAS write/complete is mocked, so seed the probs the post-write fresh read would observe.

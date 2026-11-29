@@ -1,209 +1,80 @@
-import json
 import os
-import random
-import time
 
-import pika
 import structlog
+from detector_runtime import Artifact, DetectorRuntime, create_redis_client, create_s3_client
+from detector_runtime.config import validate_startup
+from detector_runtime.logging import configure, model_output
+from detector_runtime.metrics import inference_duration_buckets
 from opentelemetry import trace
-from opentelemetry.trace import SpanKind, StatusCode
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from prometheus_client import Counter, Histogram
 
+from .config import load_config
 from .tracing import init_tracing
 
-RABBIT_HOST = os.getenv("RABBITMQ_HOST", "rabbitmq")
-RABBIT_USER = os.getenv("RABBITMQ_USER", "deepfake")
-RABBIT_PASS = os.getenv("RABBITMQ_PASSWORD", "changeme_dev")
-QUEUE       = os.getenv("QUEUE_NAME", "analysis.video")
-SOURCE      = os.getenv("SOURCE_LABEL", "video")   # "video" or "audio"
-EXCHANGE    = "analysis.exchange"
-DLX         = "analysis.dlx"
+configure()
+validate_startup(load_config)
 
+QUEUE = os.getenv("QUEUE_NAME", "analysis.video")
+SOURCE = os.getenv("SOURCE_LABEL", "video")
 log = structlog.get_logger(__name__)
 init_tracing(f"{SOURCE}-detector")
 tracer = trace.get_tracer(__name__)
-_propagator = TraceContextTextMapPropagator()  # W3C traceparent, same as the Java services
 
-# --- Business metrics (starter; exposed at /metrics, see main.py) -------------------------------
-# TODO(Osoba 3/4): extend with per-stage timings (face-detect / inference / grad-cam), model_version
-# label, queue-wait, etc. Labelled by source so video + audio share one series name.
 INFERENCE_LATENCY = Histogram(
     "inference_latency_seconds",
     "Wall-clock time of one process() inference",
     ["source"],
+    buckets=inference_duration_buckets(),
 )
 DETECTOR_RESULTS = Counter(
     "detector_results_total",
     "Detector outcomes",
-    ["source", "outcome"],  # outcome: fake | real | failed
+    ["source", "outcome"],  # outcome: fake | real | failed | cancelled
 )
+# Expose every outcome at 0 from the first scrape, so the dashboard does not read "No data".
+for _outcome in ("fake", "real", "failed", "cancelled"):
+    DETECTOR_RESULTS.labels(SOURCE, _outcome)
 
-# ============================================================
-# REPLACEMENT POINT — swap with the real ML pipeline.
-# Input:   msg (dict with analysis_id, file_bucket, file_key, correlation_id)
-# Output:  dict matching the contract in docs/contracts/amqp-messages.md
-# Scaffolding deps: prometheus-client, boto3 — ready to use, not yet imported.
-#
-# Fetching the input file from S3 (SeaweedFS) — env vars are set in docker-compose:
-#
-#     import boto3
-#     from botocore.client import Config
-#     s3 = boto3.client(
-#         "s3",
-#         endpoint_url=os.environ["S3_ENDPOINT"],
-#         aws_access_key_id=os.environ["S3_ACCESS_KEY"],
-#         aws_secret_access_key=os.environ["S3_SECRET_KEY"],
-#         region_name=os.environ.get("S3_REGION", "us-east-1"),
-#         config=Config(s3={"addressing_style": "path"}),  # SeaweedFS requires path-style addressing
-#     )
-#     s3.download_file(msg["file_bucket"], msg["file_key"], "/tmp/input")
-# ============================================================
-def process(msg: dict) -> dict:
-    time.sleep(2)  # inference simulation
-    prob = round(random.uniform(0.1, 0.95), 4)
-    return {
-        "prob_fake": prob,
-        "verdict": "FAKE" if prob > 0.5 else "REAL",
-        "confidence": round(abs(prob - 0.5) * 2, 4),
-        "model_version": "dummy-v0.1",
-        "gradcam_keys": [],
-        "metadata": {},
-    }
+try:
+    with model_output():
+        from .inference import VideoInference
+
+        video_inference = VideoInference()
+except Exception as e:  # noqa: BLE001
+    log.error("failed_to_load_video_inference", error_type=type(e).__name__)
+    video_inference = None
+
+def _analyze(model, msg, input_path, progress_callback):
+    return model.analyze(input_path, progress_callback=progress_callback,
+                         workdir=os.path.dirname(input_path))
 
 
-def _trace_log_fields(span) -> dict:
-    sc = span.get_span_context()
-    if not sc.is_valid:
-        return {}
-    return {"trace_id": format(sc.trace_id, "032x"), "span_id": format(sc.span_id, "016x")}
+def _artifacts(msg, result, attempt_id):
+    for path, frame_idx in result.pop("local_gradcam_paths", []):
+        key = f"{msg['analysis_id']}/{SOURCE}/gradcam_frame_{frame_idx:02d}_{attempt_id}.png"
+        yield Artifact(path, key, log_fields={"key": key})
 
 
-def _publish(ch, routing_key: str, payload: dict) -> None:
-    # Inject the current span context so the Orchestrator's listener joins this trace.
-    headers = {}
-    _propagator.inject(carrier=headers)
-    ch.basic_publish(
-        exchange=EXCHANGE,
-        routing_key=routing_key,
-        body=json.dumps(payload).encode(),
-        properties=pika.BasicProperties(content_type="application/json", delivery_mode=2,
-                                        headers=headers or None),
-        mandatory=True,  # with confirm_delivery: raises UnroutableError if no queue is bound to routing_key
+def _record_outcome(outcome, result):
+    label = result["verdict"].lower() if outcome == "completed" else outcome
+    DETECTOR_RESULTS.labels(SOURCE, label).inc()
+
+
+def process(msg: dict, progress_callback=None) -> dict:
+    return runtime.process(
+        msg, model=video_inference, analyze=_analyze, artifacts=_artifacts,
+        progress_callback=progress_callback,
     )
 
 
-def _handle_message(ch, method, properties, body):
-    try:
-        msg = json.loads(body)
-        analysis_id = msg["analysis_id"]
-        correlation_id = msg.get("correlation_id", "")
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
-        log.error("bad_message_to_dlq", error=str(e), error_type=type(e).__name__)
-        ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
-        return
+runtime = DetectorRuntime(
+    source=SOURCE, queue=QUEUE, log=log, tracer=tracer,
+    s3_client=create_s3_client("http://localhost:8333"),
+    redis_client=create_redis_client(),
+    process_task=lambda msg, progress_callback: process(msg, progress_callback=progress_callback),
+    record_outcome=_record_outcome,
+    inference_timer=lambda: INFERENCE_LATENCY.labels(SOURCE).time(),
+)
 
-    # Continue the trace the Orchestrator started (W3C traceparent header); a message without
-    # the header simply roots a new trace, so tracing can never block processing.
-    upstream = _propagator.extract(carrier=properties.headers or {})
-    with tracer.start_as_current_span(
-            f"{QUEUE} process", context=upstream, kind=SpanKind.CONSUMER,
-            attributes={"analysis.id": analysis_id, "analysis.source": SOURCE}) as span:
-        structlog.contextvars.bind_contextvars(
-            analysis_id=analysis_id,
-            correlation_id=correlation_id,
-            source=SOURCE,
-            **_trace_log_fields(span),
-        )
-        try:
-            log.info("processing_started")
-            # Start-ping: lets the Orchestrator flip PENDING->PROCESSING the moment the task is picked up
-            # (not just at 50%). Lives outside process(), so swapping in the real model keeps it.
-            _publish(ch, "analysis.progress", {
-                "analysis_id": analysis_id,
-                "correlation_id": correlation_id,
-                "source": SOURCE,
-                "progress": 0,
-                "stage": "LOADING",
-            })
-            # TODO D6: idempotency check via Redis SETNX(processing:{analysis_id}:{source}) before publishing results.
-            _publish(ch, "analysis.progress", {
-                "analysis_id": analysis_id,
-                "correlation_id": correlation_id,
-                "source": SOURCE,
-                "progress": 50,
-                "stage": "INFERENCE",
-            })
-            with INFERENCE_LATENCY.labels(SOURCE).time():
-                result = process(msg)
-            DETECTOR_RESULTS.labels(SOURCE, result["verdict"].lower()).inc()
-            _publish(ch, "analysis.results", {
-                "analysis_id": analysis_id,
-                "correlation_id": correlation_id,
-                "source": SOURCE,
-                "status": "COMPLETED",
-                "result": result,
-                "error": None,
-            })
-            ch.basic_ack(delivery_tag=method.delivery_tag)
-            log.info("processing_completed", verdict=result["verdict"], prob_fake=result["prob_fake"])
-        except Exception as e:
-            log.exception("processing_failed")
-            # The except swallows the exception, so the span must be marked failed by hand.
-            span.record_exception(e)
-            span.set_status(StatusCode.ERROR, str(e))
-            DETECTOR_RESULTS.labels(SOURCE, "failed").inc()
-            _publish(ch, "analysis.results", {
-                "analysis_id": analysis_id,
-                "correlation_id": correlation_id,
-                "source": SOURCE,
-                "status": "FAILED",
-                "result": None,
-                "error": {"code": "PROCESSING_ERROR", "message": str(e)},
-            })
-            # ack — failure info already published; we do not want infinite redelivery
-            ch.basic_ack(delivery_tag=method.delivery_tag)
-        finally:
-            structlog.contextvars.clear_contextvars()
-
-
-def run_consumer(health_state: dict) -> None:
-    while True:
-        try:
-            creds = pika.PlainCredentials(RABBIT_USER, RABBIT_PASS)
-            params = pika.ConnectionParameters(
-                host=RABBIT_HOST, credentials=creds,
-                heartbeat=30, blocked_connection_timeout=300,
-            )
-            conn = pika.BlockingConnection(params)
-            ch = conn.channel()
-            ch.basic_qos(prefetch_count=1)
-            ch.confirm_delivery()  # publisher confirms (CLAUDE.md D6)
-
-            # Topology declaration — broker boots empty, every publisher/consumer
-            # must declare its own exchanges/queues on startup. Arguments MUST
-            # match RabbitConfig.java in the Orchestrator, otherwise PRECONDITION_FAILED.
-            # Single source of truth: docs/contracts/amqp-messages.md.
-            ch.exchange_declare(exchange=EXCHANGE, exchange_type="topic",  durable=True)
-            ch.exchange_declare(exchange=DLX,      exchange_type="direct", durable=True)
-            ch.queue_declare(queue=QUEUE, durable=True, arguments={
-                "x-dead-letter-exchange":    DLX,
-                "x-dead-letter-routing-key": f"{QUEUE}.dlq",
-            })
-            ch.queue_declare(queue=f"{QUEUE}.dlq", durable=True)
-            ch.queue_declare(queue="analysis.results",  durable=True)
-            ch.queue_declare(queue="analysis.progress", durable=True)
-            ch.queue_bind(queue=QUEUE,               exchange=EXCHANGE, routing_key=QUEUE)
-            ch.queue_bind(queue=f"{QUEUE}.dlq",      exchange=DLX,      routing_key=f"{QUEUE}.dlq")
-            ch.queue_bind(queue="analysis.results",  exchange=EXCHANGE, routing_key="analysis.results")
-            ch.queue_bind(queue="analysis.progress", exchange=EXCHANGE, routing_key="analysis.progress")
-
-            health_state["ok"] = True
-            log.info("consumer_ready", queue=QUEUE, source=SOURCE)
-
-            ch.basic_consume(queue=QUEUE, on_message_callback=_handle_message, auto_ack=False)
-            ch.start_consuming()
-        except Exception as e:
-            health_state["ok"] = False
-            log.error("consumer_crashed_reconnecting", error=str(e), backoff_seconds=5)
-            time.sleep(5)
+_handle_message = runtime.handle_message
+run_consumer = runtime.run_consumer

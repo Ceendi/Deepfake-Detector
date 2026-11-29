@@ -7,13 +7,8 @@ training/cache*
 training/WaveFake*
 training/data/
 training/lightning_logs/
-# Ignoruj absolutnie wszystkie checkpointy, ważą gigabajty
+# Weights come from the Hub at start (models.toml), never from the build context.
 training/checkpoints/
-
-# Zrób wyjątek TYLKO dla plików modeli, których potrzebuje inference.py:
-!training/checkpoints/wavlm_base_plus/wavlm_base_plus_int8.onnx
-!training/checkpoints/lcnn_logspec/lcnn_logspec.onnx
-!training/checkpoints/lcnn_logspec/lcnn-epoch=14-val_macro_eer=0.0380.ckpt
 *.flac
 *.wav
 *.parquet

@@ -1,0 +1,12 @@
+# Keep the build context small: dataset caches, venvs and experiment outputs are gigabytes.
+training/data/
+training/.venv/
+# Weights come from the Hub at start (models.toml), never from the build context.
+training/checkpoints/
+training/gradcam_out*/
+training/eval_results*/
+training/wandb/
+archive.zip
+tests/
+**/__pycache__/
+*.pyc

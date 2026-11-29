@@ -2,6 +2,9 @@ package com.deepfake.orchestrator.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.deepfake.orchestrator.redis.OptionalRedisOperations;
+
+import java.time.Duration;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -31,7 +34,7 @@ class AnalysisCacheIntegrationTest {
 
     @Container
     static final GenericContainer<?> redis =
-            new GenericContainer<>(DockerImageName.parse("redis:8.8.0-alpine")).withExposedPorts(6379);
+            new GenericContainer<>(DockerImageName.parse("redis:8.10.2-alpine")).withExposedPorts(6379);
 
     AnalysisCache cache;
 
@@ -42,13 +45,13 @@ class AnalysisCacheIntegrationTest {
         cf.afterPropertiesSet();
         StringRedisTemplate template = new StringRedisTemplate(cf);
         template.afterPropertiesSet();
-        cache = new AnalysisCache(template, true);
+        cache = new AnalysisCache(template, new OptionalRedisOperations(Duration.ofSeconds(2)), true);
     }
 
     @Test
     void putThenGetRoundTripsAllFields() {
         AnalysisResponse stored = sample(UUID.randomUUID());
-        cache.putById(stored);
+        cache.putById(stored, cache.beginFill(stored.id()));
 
         Optional<AnalysisResponse> loaded = cache.getById(stored.id());
 
@@ -72,7 +75,7 @@ class AnalysisCacheIntegrationTest {
     @Test
     void evictRemovesEntry() {
         AnalysisResponse stored = sample(UUID.randomUUID());
-        cache.putById(stored);
+        cache.putById(stored, cache.beginFill(stored.id()));
 
         cache.evictById(stored.id());
 

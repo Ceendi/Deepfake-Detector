@@ -7,6 +7,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.redis.OptionalRedisOperations;
+
+import java.time.Duration;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -16,10 +19,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Spy;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -31,6 +34,7 @@ import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
+import com.deepfake.orchestrator.repository.AnalysisTaskOutboxRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
 /** The terminal SSE push must fire on afterCommit, not inside the tx â€” a rollback can't leak it. */
@@ -38,13 +42,19 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 class AnalysisServicePushAfterCommitTest {
 
     @Mock AnalysisRepository repository;
-    @Mock RabbitTemplate rabbitTemplate;
+    @Mock AnalysisTaskOutboxRepository outbox;
     @Mock StringRedisTemplate redis;
     @Mock AnalysisCache cache;
     @Mock AnalysisStreamRegistry streams;
     @Mock BackpressureGuard backpressure;
     @Mock IdempotencyGuard idempotency;
     @Mock AnalysisMetrics metrics;
+    @Spy
+    OptionalRedisOperations optionalRedis =
+            new OptionalRedisOperations(Duration.ofSeconds(2));
+
+    @Mock ArtifactCleanupStore artifactCleanup;
+
     @InjectMocks AnalysisService service;
 
     private final UUID id = UUID.randomUUID();
@@ -63,12 +73,12 @@ class AnalysisServicePushAfterCommitTest {
 
         service.handleResult(completedVideo());
 
-        verifyNoInteractions(streams); // registered, not yet fired
+        verifyNoInteractions(cache, streams); // registered, not yet fired
 
         fireAfterCommit();
 
         verify(streams).sendResult(eq(id), any(AnalysisResultEvent.class));
-        verify(streams).complete(id);
+        verify(cache).evictById(id);
     }
 
     @Test
@@ -80,8 +90,8 @@ class AnalysisServicePushAfterCommitTest {
 
         TransactionSynchronizationManager.clearSynchronization(); // rollback: cleared, afterCommit never runs
 
+        verifyNoInteractions(cache);
         verify(streams, never()).sendResult(any(), any());
-        verify(streams, never()).complete(any());
     }
 
     private void fireAfterCommit() {

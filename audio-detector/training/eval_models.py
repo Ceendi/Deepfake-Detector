@@ -63,7 +63,7 @@ def compute_metrics(y_true: np.ndarray, y_score: np.ndarray) -> dict:
 class EvalSplitDataset(Dataset):
     def __init__(self, csv_path: str, window_sec: float = 3.0, target_sr: int = 16000, max_samples: int = 0):
         self.target_sr = target_sr
-        self.num_samples = int(round(window_sec * target_sr))
+        self.num_samples = round(window_sec * target_sr)
         self.resamplers: dict[int, torchaudio.transforms.Resample] = {}
         rows = []
         with open(csv_path, "r", encoding="utf-8") as fh:

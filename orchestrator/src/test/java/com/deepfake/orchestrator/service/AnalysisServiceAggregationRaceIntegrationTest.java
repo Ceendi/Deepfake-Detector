@@ -1,8 +1,7 @@
 package com.deepfake.orchestrator.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.util.Map;
 import java.util.UUID;
@@ -13,7 +12,6 @@ import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -27,7 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -52,7 +50,7 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 class AnalysisServiceAggregationRaceIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:18.4-alpine");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -69,7 +67,6 @@ class AnalysisServiceAggregationRaceIntegrationTest {
     @MockitoBean IdempotencyGuard idempotency;
     @MockitoBean AnalysisCache cache;
     @MockitoBean AnalysisStreamRegistry streams;
-    @MockitoBean RabbitTemplate rabbitTemplate;
     @MockitoBean StringRedisTemplate redis;
     @MockitoBean AnalysisMetrics metrics;
 
@@ -113,7 +110,7 @@ class AnalysisServiceAggregationRaceIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
-        verify(backpressure, times(rounds)).release(); // exactly one release per analysis, never two
+        verifyNoInteractions(backpressure);
     }
 
     private UUID newAnalysis(AnalysisType type) {

@@ -1,0 +1,14 @@
+<!doctype html>
+<!--
+  Cichy check-SSO dla keycloak-js. Keycloak ładuje ten plik w ukrytym <iframe>,
+  żeby sprawdzić sesję bez pełnego przeładowania strony (i bez migotania logowania).
+  iframe odsyła wynik do okna nadrzędnego — to cały kontrakt, nic więcej tu nie potrzeba.
+-->
+<html lang="pl">
+  <head>
+    <title>Keycloak silent SSO</title>
+  </head>
+  <body>
+    <script src="/silent-check-sso.js"></script>
+  </body>
+</html>

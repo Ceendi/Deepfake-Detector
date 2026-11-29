@@ -20,7 +20,7 @@ Leakage guarantees:
 import csv
 import os
 import random
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(SCRIPT_DIR, "data")
@@ -180,10 +180,11 @@ def build_mlaad_tiny() -> None:
     acc = 0
     val_groups = set()
     for g in groups:
-        if acc + len(real_by_group[g]) <= int(target_val_real * 1.15) or not val_groups:
-            if acc < target_val_real:
-                val_groups.add(g)
-                acc += len(real_by_group[g])
+        if (
+            acc + len(real_by_group[g]) <= int(target_val_real * 1.15) or not val_groups
+        ) and acc < target_val_real:
+            val_groups.add(g)
+            acc += len(real_by_group[g])
 
     for g, items in real_by_group.items():
         if g in val_groups:
@@ -217,7 +218,7 @@ def build_codecfake() -> None:
     speakers = sorted(by_spk.keys())
     rng = random.Random(SEED)
     rng.shuffle(speakers)
-    n_val = max(2, int(round(len(speakers) * 0.15)))
+    n_val = max(2, round(len(speakers) * 0.15))
     val_spks = set(speakers[:n_val])
 
     train_rows, val_rows = [], []

@@ -3,6 +3,7 @@ package com.deepfake.fileservice.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -10,6 +11,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
+
+import com.deepfake.fileservice.exception.InvalidFileException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,7 +43,8 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
  * the object stamped with the caller's id as x-amz-meta-user-id.
  */
 @WebMvcTest(FileUploadController.class)
-@Import({SecurityConfig.class, JwtRoleConverter.class, WebConfig.class, CurrentUserArgumentResolver.class})
+@Import({SecurityConfig.class, JwtRoleConverter.class, WebConfig.class, CurrentUserArgumentResolver.class,
+        com.deepfake.fileservice.service.FileStorageService.class})
 class FileUploadControllerSecurityTest {
 
     @Autowired
@@ -55,12 +62,73 @@ class FileUploadControllerSecurityTest {
     @MockitoBean
     JwtDecoder jwtDecoder;
 
+    @MockitoBean
+    org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @MockitoBean
+    org.springframework.transaction.PlatformTransactionManager transactions;
+
     private static SimpleGrantedAuthority userRole() {
         return new SimpleGrantedAuthority("ROLE_USER");
     }
 
     private static MockMultipartFile sampleFile() {
         return new MockMultipartFile("file", "test.mp4", "video/mp4", "data".getBytes());
+    }
+
+    @Test
+    void untrustedNameNeverBecomesADiskOrObjectPath() throws Exception {
+        String name = "folder/" + "界".repeat(100) + "\u0000.mp4";
+        when(fileValidator.validate(any())).thenReturn(new FileValidator.Result("video/mp4", 1.0));
+        mvc.perform(multipart("/api/files/upload")
+                        .file(new MockMultipartFile("file", name, "video/mp4", "data".getBytes()))
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fileKey").value(org.hamcrest.Matchers.matchesPattern(
+                        "[0-9a-f-]{36}\\.mp4")));
+    }
+
+    @Test
+    void uploadMovesTheServletSpoolInsteadOfCopyingIt() throws Exception {
+        AtomicReference<Boolean> moved = new AtomicReference<>(false);
+        MockMultipartFile file = new MockMultipartFile("file", "test.mp4", "video/mp4", "data".getBytes()) {
+            @Override
+            public void transferTo(java.io.File destination) throws IOException {
+                moved.set(true);
+                super.transferTo(destination);
+            }
+        };
+        when(fileValidator.validate(any())).thenReturn(new FileValidator.Result("video/mp4", 1.0));
+        mvc.perform(multipart("/api/files/upload").file(file)
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isOk());
+        assertThat(moved.get()).isTrue();
+    }
+
+    @Test
+    void quotaReturns409WithNeutralPolishMessageBeforeS3() throws Exception {
+        when(fileValidator.validate(any())).thenReturn(new FileValidator.Result("video/mp4", 1.0));
+        when(metadataRepository.storedBytes("user-a")).thenReturn(5368709120L);
+        mvc.perform(multipart("/api/files/upload").file(sampleFile())
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("STORAGE_QUOTA_EXCEEDED"))
+                .andExpect(jsonPath("$.message").value(
+                        "Przekroczono limit miejsca na pliki. Usuń stare analizy – miejsce zwalnia się po okresie retencji."));
+        verifyNoInteractions(s3Client);
+    }
+
+    @Test
+    void originalNameIsBoundedAndHasNoControlCharacters() throws Exception {
+        when(fileValidator.validate(any())).thenReturn(new FileValidator.Result("video/mp4", 1.0));
+        String name = "界".repeat(600) + "\u0000\r\n.mp4";
+        mvc.perform(multipart("/api/files/upload")
+                        .file(new MockMultipartFile("file", name, "video/mp4", "data".getBytes()))
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isOk());
+        var saved = ArgumentCaptor.forClass(com.deepfake.fileservice.entity.FileMetadata.class);
+        verify(metadataRepository).save(saved.capture());
+        assertThat(saved.getValue().getOriginalName()).isEqualTo("界".repeat(512));
     }
 
     @Test
@@ -93,10 +161,39 @@ class FileUploadControllerSecurityTest {
     }
 
     @Test
-    void openApiDocsPathIsPublic() throws Exception {
-        // Security must not reject the docs path with 401 (no springdoc handler in the slice,
-        // so the exact downstream status is irrelevant — only "not blocked by auth" matters).
-        mvc.perform(get("/v3/api-docs"))
-                .andExpect(r -> assertThat(r.getResponse().getStatus()).isNotEqualTo(401));
+    void invalidProbeResponseReturns422AndDeletesUpload() throws Exception {
+        AtomicReference<Path> upload = new AtomicReference<>();
+        when(fileValidator.validate(any())).thenAnswer(invocation -> {
+            upload.set(invocation.getArgument(0));
+            throw new InvalidFileException("not a valid media container");
+        });
+        mvc.perform(multipart("/api/files/upload").file(sampleFile())
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("INVALID_FILE"));
+        assertThat(upload.get()).doesNotExist();
+        verifyNoInteractions(s3Client, metadataRepository);
+    }
+
+    @Test
+    void probeIoFailureReturns500AndDeletesUpload() throws Exception {
+        AtomicReference<Path> upload = new AtomicReference<>();
+        when(fileValidator.validate(any())).thenAnswer(invocation -> {
+            upload.set(invocation.getArgument(0));
+            throw new IOException("probe pipe failure");
+        });
+        mvc.perform(multipart("/api/files/upload").file(sampleFile())
+                        .with(jwt().jwt(j -> j.subject("user-a")).authorities(userRole())))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+        assertThat(upload.get()).doesNotExist();
+        verifyNoInteractions(s3Client, metadataRepository);
+    }
+
+    @Test
+    void openApiDocsPathRequiresAuthentication() throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/v3/api-docs").with(jwt()))
+                .andExpect(status().isNotFound());
     }
 }

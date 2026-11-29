@@ -1,8 +1,9 @@
 package com.deepfake.orchestrator.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.util.Map;
 import java.util.UUID;
@@ -13,7 +14,6 @@ import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -21,6 +21,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -29,7 +30,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -54,7 +55,7 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 class AnalysisServiceCancelRaceIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:18.4-alpine");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -71,7 +72,6 @@ class AnalysisServiceCancelRaceIntegrationTest {
     @MockitoBean IdempotencyGuard idempotency;
     @MockitoBean AnalysisCache cache;
     @MockitoBean AnalysisStreamRegistry streams;
-    @MockitoBean RabbitTemplate rabbitTemplate;
     @MockitoBean StringRedisTemplate redis;
     @MockitoBean AnalysisMetrics metrics;
 
@@ -81,6 +81,9 @@ class AnalysisServiceCancelRaceIntegrationTest {
     void setUp() {
         requiresNew = new TransactionTemplate(txManager);
         requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        // A winning cancel sets the cancel:{id} flag after commit; the bare mock would return a
+        // null ValueOperations and NPE inside the afterCommit synchronization.
+        lenient().when(redis.opsForValue()).thenReturn(mock(ValueOperations.class));
     }
 
     @Test
@@ -121,7 +124,7 @@ class AnalysisServiceCancelRaceIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
-        verify(backpressure, times(rounds)).release(); // one winner per round -> one release, never two
+        verifyNoInteractions(backpressure);
     }
 
     private UUID newAnalysis() {

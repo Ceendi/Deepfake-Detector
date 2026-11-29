@@ -119,7 +119,7 @@ class MultiSourceTrainDataset(Dataset):
     avoids worker respawn overhead while still covering the entire dataset across epochs.
     """
 
-    DEFAULT_SOURCE_BUDGETS = {
+    DEFAULT_SOURCE_BUDGETS: dict[str, tuple[int, int]] = {  # noqa: RUF012
         # source_csv: (real_per_epoch, fake_per_epoch)
         "asvspoof_train.csv": (2580, 2580),
         "itw_train.csv": (5000, 5000),
@@ -139,7 +139,7 @@ class MultiSourceTrainDataset(Dataset):
         seed: int = 42,
     ):
         self.target_sr = target_sr
-        self.max_samples = int(round(max_window_sec * target_sr))
+        self.max_samples = round(max_window_sec * target_sr)
         self.augmenter = augmenter
         self.trim_sil = trim_sil
         self.resamplers: dict[int, torchaudio.transforms.Resample] = {}
@@ -188,7 +188,7 @@ class MultiSourceTrainDataset(Dataset):
         fpath = pool[random.randrange(len(pool))]
         try:
             audio, sr = sf.read(fpath, dtype="float32")
-        except Exception:
+        except (OSError, RuntimeError, ValueError):
             return self.__getitem__(random.randrange(len(self.slots)))
 
         if audio.ndim == 2:
@@ -223,7 +223,7 @@ class MultiSourceTrainDataset(Dataset):
 class MultiDomainValDataset(Dataset):
     """Fixed, deterministic multi-domain validation set across ITW, MLAAD, CodecFake, ASVspoof dev."""
 
-    DEFAULT_VAL_CAPS = {
+    DEFAULT_VAL_CAPS: dict[str, tuple[int, int]] = {  # noqa: RUF012
         "itw_val.csv": (1500, 1500),
         "mlaad_en_val.csv": (1500, 1500),
         "codecfake_val.csv": (1000, 1000),
@@ -240,7 +240,7 @@ class MultiDomainValDataset(Dataset):
         seed: int = 42,
     ):
         self.target_sr = target_sr
-        self.num_samples = int(round(window_sec * target_sr))
+        self.num_samples = round(window_sec * target_sr)
         self.trim_sil = trim_sil
         self.resamplers: dict[int, torchaudio.transforms.Resample] = {}
 
@@ -302,7 +302,7 @@ class MultiDurationCollator:
         durations_sec: tuple[float, ...] = (1.5, 2.0, 3.0, 4.0),
         probs: tuple[float, ...] = (0.15, 0.20, 0.40, 0.25),
     ):
-        self.lengths = [int(round(d * target_sr)) for d in durations_sec]
+        self.lengths = [round(d * target_sr) for d in durations_sec]
         self.probs = probs
 
     def __call__(self, batch):

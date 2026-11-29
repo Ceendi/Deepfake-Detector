@@ -7,17 +7,17 @@ a single universal decision threshold / logit bias, and verifies ONNX INT8 CPU p
 
 import os
 import time
+
 import numpy as np
 import onnxruntime as ort
 import torch
-from scipy.optimize import brentq
+from eval_models import SPLITS_DIR, EvalSplitDataset
 from scipy.interpolate import interp1d
+from scipy.optimize import brentq
 from sklearn.metrics import roc_auc_score, roc_curve
 from torch.utils.data import DataLoader
-
-from eval_models import EvalSplitDataset, SPLITS_DIR
-from train_wavlm import WavLMLightningModule
 from train_lfcc import LFCCLightningModule
+from train_wavlm import WavLMLightningModule
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 WAVLM_CKPT = os.path.join(SCRIPT_DIR, "checkpoints", "wavlm_base_plus", "wavlm-v2-epoch=04-val_macro_eer=0.0222.ckpt")

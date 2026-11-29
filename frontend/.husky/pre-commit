@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Git starts hooks at the repository root; lint-staged uses the frontend configuration.
+cd "$(dirname "$0")/.." || exit 1
+npx --no -- lint-staged

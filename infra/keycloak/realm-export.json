@@ -1,12 +1,13 @@
 {
   "realm": "deepfake",
   "enabled": true,
+  "loginTheme": "deepfake",
   "registrationAllowed": true,
   "registrationEmailAsUsername": false,
   "rememberMe": true,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
   "permanentLockout": false,
@@ -67,54 +68,16 @@
       }
     },
     {
-      "clientId": "deepfake-loadtest",
-      "name": "Load-test client (DEV only): client_credentials grant for the D4 JMeter run",
-      "publicClient": false,
-      "secret": "$(env:LOADTEST_CLIENT_SECRET)",
+      "clientId": "deepfake-cli",
+      "name": "Batch CLI (tools/batch): user sign-in through the device authorization grant",
+      "publicClient": true,
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
-      "serviceAccountsEnabled": true
-    }
-  ],
-  "users": [
-    {
-      "username": "alice",
-      "enabled": true,
-      "emailVerified": true,
-      "email": "alice@deepfake.local",
-      "firstName": "Alice",
-      "lastName": "Tester",
-      "credentials": [
-        {
-          "type": "password",
-          "value": "Test1234!@",
-          "temporary": false
-        }
-      ],
-      "realmRoles": ["USER"]
-    },
-    {
-      "username": "bob",
-      "enabled": true,
-      "emailVerified": true,
-      "email": "bob@deepfake.local",
-      "firstName": "Bob",
-      "lastName": "Tester",
-      "credentials": [
-        {
-          "type": "password",
-          "value": "Test1234!@",
-          "temporary": false
-        }
-      ],
-      "realmRoles": ["USER"]
-    },
-    {
-      "username": "service-account-deepfake-loadtest",
-      "enabled": true,
-      "serviceAccountClientId": "deepfake-loadtest",
-      "realmRoles": ["USER"]
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "true"
+      }
     }
   ]
 }
