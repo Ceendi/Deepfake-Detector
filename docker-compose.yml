@@ -112,7 +112,7 @@ services:
     networks: [deepfake]
 
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.12.0-alpine
     profiles: ["core"]
     restart: unless-stopped
     security_opt: *default-security
@@ -164,7 +164,7 @@ services:
     networks: [deepfake]
 
   rabbitmq:
-    image: rabbitmq:4.3.6-management-alpine
+    image: rabbitmq:4.3.8-management-alpine
     # The node's data directory follows its hostname; recreation must keep the same identity.
     hostname: ${RABBITMQ_HOSTNAME:-rabbitmq}
     profiles: ["core"]
@@ -213,7 +213,7 @@ services:
     # Post-healthy, idempotent: (re)creates the `orchestrator` and `detector` users with
     # permissions limited to their own queues and routing keys. Every run resets their
     # passwords, so it also migrates an existing broker volume and rotates credentials.
-    image: python:3.14.10-alpine3.24@sha256:cfe4b5079e5852da965ae14f74a6e2b137ece05b918d27c575fb70de3c85db2b
+    image: python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
     profiles: ["core"]
     security_opt: *default-security
     cap_drop: [ALL]
@@ -239,7 +239,7 @@ services:
     networks: [deepfake]
 
   seaweedfs:
-    image: chrislusf/seaweedfs:4.51
+    image: chrislusf/seaweedfs:4.55
     profiles: ["core"]
     restart: unless-stopped
     stop_grace_period: 30s # volume server flushes outstanding writes on SIGTERM
@@ -317,7 +317,7 @@ services:
     # Runs before the main seaweedfs service starts (via depends_on).
     # Runs as root: the seaweedfs image entrypoint also runs as root, so a
     # 0644 file written here is readable downstream regardless of ownership.
-    image: python:3.14.10-alpine3.24@sha256:cfe4b5079e5852da965ae14f74a6e2b137ece05b918d27c575fb70de3c85db2b
+    image: python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
     profiles: ["core"]
     security_opt: *default-security
     cap_drop: [ALL]
@@ -352,7 +352,7 @@ services:
   seaweedfs-bucket-init:
     # Phase 2 (post-healthy): creates the required buckets via S3 API using
     # the admin identity. Runs once after seaweedfs is healthy.
-    image: amazon/aws-cli:2.38.6
+    image: amazon/aws-cli:2.42.3
     profiles: ["core"]
     security_opt: *default-security
     cap_drop: [ALL]
@@ -460,7 +460,7 @@ services:
     networks: [deepfake]
 
   keycloak-config-cli:
-    # The pinned CLI was smoke-tested against Keycloak 26.8.1 with this realm.
+    # The pinned CLI was smoke-tested against Keycloak 26.8.2 with this realm.
     image: ghcr.io/ceendi/deepfake-detector/keycloak-config-cli:${DEEPFAKE_IMAGE_TAG:-latest}
     pull_policy: missing
     build: ./infra/keycloak-config-cli
@@ -823,7 +823,7 @@ services:
   # --- Observability stack (profile: monitoring) ---------------------------------------------
   # Named volumes hold writable state while root filesystems stay read-only.
   prometheus:
-    image: prom/prometheus:v3.15.1
+    image: prom/prometheus:v3.16.0
     profiles: ["monitoring"]
     restart: unless-stopped
     <<: *monitoring-hardening
@@ -852,7 +852,7 @@ services:
     networks: [deepfake]
 
   loki:
-    image: grafana/loki:3.7.9
+    image: grafana/loki:3.7.11
     profiles: ["monitoring"]
     restart: unless-stopped
     <<: *monitoring-hardening
@@ -896,7 +896,7 @@ services:
     networks: [deepfake]
 
   grafana:
-    image: grafana/grafana:13.2.5
+    image: grafana/grafana:13.2.7
     profiles: ["monitoring"]
     restart: unless-stopped
     <<: *readonly-runtime

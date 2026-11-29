@@ -55,7 +55,7 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 class AnalysisServiceCancelRaceIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24");
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {

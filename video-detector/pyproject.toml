@@ -9,15 +9,15 @@ description = "Video Detector Service for Deepfakes"
 requires-python = ">=3.12"
 dependencies = [
     "deepfake-detector-runtime",
-    "fastapi==0.143.3",
-    "uvicorn[standard]==0.54.0",
-    "pika==1.4.4",
-    "pydantic==2.14.1",
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.55.0",
+    "pika==1.5.0",
+    "pydantic==2.14.4",
     "prometheus-client==0.26.0",
     "structlog==25.5.0",
-    "boto3==1.43.114",
-    "redis==8.1.0",
-    "huggingface-hub==2.1.1",
+    "boto3==1.44.14",
+    "redis==8.2.0",
+    "huggingface-hub==2.5.0",
     "opentelemetry-sdk==1.45.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
     # --- ML stack (inferencja CPU-only: ONNX CPUExecutionProvider + torch map_location=cpu) ---
@@ -27,14 +27,14 @@ dependencies = [
     "timm==1.0.30",
     "onnxruntime==1.25.1",
     "opencv-python-headless==5.0.0.93",
-    "numpy==2.5.4",
-    "anyio==4.15.1",
+    "numpy==2.5.5",
+    "anyio==4.16.0",
     "aiohttp==3.14.5",
     "pillow==13.0.0",
-    "msgpack==1.2.3",
-    "starlette==1.8.0",
+    "msgpack==1.2.4",
+    "starlette==1.10.0",
     "urllib3==2.8.0",
-    "filelock==4.2.1",
+    "filelock==4.3.2",
     "insightface==2.1",   # RetinaFace buffalo_l (detection-only) + norm_crop
 ]
 

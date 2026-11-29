@@ -69,9 +69,9 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 @Testcontainers
 class AnalysisResultAcceptanceIntegrationTest {
     @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24");
     @Container
-    static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.10.2-alpine")
+    static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.12.0-alpine")
             .withExposedPorts(6379);
 
     @DynamicPropertySource

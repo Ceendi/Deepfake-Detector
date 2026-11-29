@@ -99,19 +99,10 @@ class SecurityReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate(grafana_report(), [risk])
 
-    def test_repository_policy_covers_only_the_reviewed_grafana_findings(self):
+    def test_repository_policy_has_no_active_acceptance(self):
+        # The Grafana 13.2.5 acceptance expired; 13.2.7 no longer ships CVE-2026-56857.
         risks = json.loads((REPORT.parent / 'accepted-risks.json').read_text())
-        self.assertEqual(1, len(risks))
-        for key in ('image', 'digest', 'vulnerability', 'package', 'installed_version', 'expires_at'):
-            self.assertEqual(known_risk()[key], risks[0][key], key)
-        self.assertEqual(6, len(set(risks[0]['targets'])))
-        for target in risks[0]['targets']:
-            self.assertTrue(target.startswith('usr/share/grafana/data/plugins-bundled/'))
-            self.assertTrue(target.endswith('_linux_amd64'))
-            self.assertNotIn('*', target)
-            report = grafana_report()
-            report['Results'][0]['Target'] = target
-            self.assertEqual(0, self.evaluate(report, risks)[0])
+        self.assertEqual([], risks)
 
     def test_only_compose_gate_accepts_risks_and_raw_sarif_is_not_filtered(self):
         root = REPORT.parents[2]

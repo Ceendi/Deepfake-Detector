@@ -1,6 +1,6 @@
 # Keycloak with the login theme built from frontend sources (context: frontend/), so the
 # auth profile needs neither a committed JAR nor Node.js, Java or Maven on the host.
-FROM maven:3.9.15-eclipse-temurin-21-alpine@sha256:856fe78872c59d3b584a64d07693d5433cbf44e35b5ba1f2c911147f39f54266 AS theme
+FROM maven:3.9.16-eclipse-temurin-21-alpine@sha256:308cba8b638ed7e4658cea3f8399066219466211c805f6d5728c3c9c7614661b AS theme
 RUN apk add --no-cache nodejs npm
 WORKDIR /frontend
 COPY package.json package-lock.json ./
@@ -10,6 +10,6 @@ COPY . .
 # Type checking stays in the frontend CI job; tests import fixtures outside this context.
 RUN ./node_modules/.bin/vite build && ./node_modules/.bin/keycloakify build
 
-FROM quay.io/keycloak/keycloak:26.8.1
+FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=theme /frontend/dist_keycloak/keycloak-theme.jar /opt/keycloak/providers/keycloak-theme.jar
 USER 1000

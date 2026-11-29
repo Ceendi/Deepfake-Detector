@@ -47,7 +47,7 @@ import com.deepfake.orchestrator.entity.AnalysisType;
 class AnalysisRepositoryIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24");
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
