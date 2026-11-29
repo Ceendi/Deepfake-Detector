@@ -30,6 +30,8 @@ training/checkpoints/**/*.ckpt
 *.ckpt
 *.bin
 *.pth
+*.onnx
+*.onnx.data
 
 # Zmienne środowiskowe i klucze
 .env

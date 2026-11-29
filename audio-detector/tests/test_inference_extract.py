@@ -13,7 +13,7 @@ import pytest
 _HEAVY = [
     "torch", "numpy", "soundfile", "onnxruntime",
     "matplotlib", "matplotlib.pyplot",
-    "training", "training.train_mel",
+    "training", "training.train_lfcc",
 ]
 
 
