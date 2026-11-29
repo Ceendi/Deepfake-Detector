@@ -18,8 +18,8 @@ dependencies = [
     "boto3==1.43.114",
     "redis==8.1.0",
     "huggingface-hub==2.1.1",
-    "opentelemetry-sdk==1.45.1",
-    "opentelemetry-exporter-otlp-proto-http==1.45.1",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
     # --- ML stack (inferencja CPU-only: ONNX CPUExecutionProvider + torch map_location=cpu) ---
     "torch==2.13.0",
     "torchvision==0.28.0",
