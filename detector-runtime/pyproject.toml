@@ -8,12 +8,12 @@ version = "0.1.0"
 description = "Shared AMQP worker runtime for the deepfake detectors"
 requires-python = ">=3.12"
 dependencies = [
-    "pika==1.4.4",
+    "pika==1.5.0",
     "structlog==25.5.0",
-    "boto3==1.43.114",
-    "redis==8.1.0",
-    "opentelemetry-api==1.45.1",
-    "huggingface-hub==2.1.1",
+    "boto3==1.44.14",
+    "redis==8.2.0",
+    "opentelemetry-api==1.45.2",
+    "huggingface-hub==2.5.0",
 ]
 
 [tool.hatch.build.targets.wheel]

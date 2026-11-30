@@ -624,7 +624,7 @@ on the next scan. All terminal states remain protected by the status CAS. A reco
 stores `[ANALYSIS_TIMEOUT] Analiza trwała zbyt długo i została przerwana.`
 
 Tests: `TaskDeliveryLimitIntegrationTest` proves actual connection loss increments the counter
-on RabbitMQ 4.3.6 before testing production queue arguments. `WorkerRedeliveryIntegrationTest`
+on RabbitMQ 4.3.8 before testing production queue arguments. `WorkerRedeliveryIntegrationTest`
 kills each source's worker six times, verifies DLQ → FAILED, skips queued sibling work and
 completes a subsequent healthy task. `TransactionalDispatchIntegrationTest` verifies queue,
 idle and absolute deadlines plus rollback/commit ordering of all FAILED stop hints.

@@ -45,9 +45,9 @@ import com.zaxxer.hikari.HikariDataSource;
 @Testcontainers
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 class SseBackendAcceptanceIntegrationTest {
-    @Container static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:18.6-alpine3.24");
-    @Container static final GenericContainer<?> redis=new GenericContainer<>("redis:8.10.2-alpine").withExposedPorts(6379);
-    @Container static final GenericContainer<?> broker=new GenericContainer<>("rabbitmq:4.3.6-management-alpine")
+    @Container static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:18.7-alpine3.24");
+    @Container static final GenericContainer<?> redis=new GenericContainer<>("redis:8.12.0-alpine").withExposedPorts(6379);
+    @Container static final GenericContainer<?> broker=new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
         .withEnv("RABBITMQ_DEFAULT_USER","test").withEnv("RABBITMQ_DEFAULT_PASS","test")
         .withExposedPorts(5672).waitingFor(Wait.forLogMessage(".*Server startup complete.*",1));
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {
