@@ -21,9 +21,11 @@ import pytest
         ("ONNX_INTRA_THREADS", "private-setting-value"),
         ("MEDIA_MAX_DURATION_SECONDS", "nan"),
         ("MEDIA_MAX_DURATION_SECONDS", "0"),
-        ("MEL_EER_THRESHOLD", "0"),
-        ("W2V2_EER_THRESHOLD", "1"),
-        ("MEL_EER_THRESHOLD", "nan"),
+        ("AUDIO_DECISION_THRESHOLD", "0"),
+        ("AUDIO_DECISION_THRESHOLD", "1"),
+        ("AUDIO_DECISION_THRESHOLD", "nan"),
+        ("ENSEMBLE_W_WAVLM", "-0.1"),
+        ("ENSEMBLE_W_LCNN", "1.5"),
     ],
 )
 def test_invalid_configuration_stops_before_model_import(name, value):

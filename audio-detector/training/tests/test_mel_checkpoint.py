@@ -47,15 +47,29 @@ def test_runtime_model_matches_lightning_checkpoint(tmp_path):
 
 
 def test_gradcam_layer_receives_gradients(tmp_path):
-    _, path = _lightning_checkpoint(tmp_path)
+    from src.models.lcnn import LCNNModel, load_lcnn
+    from training.train_lfcc import LFCCLightningModule
+
+    torch.manual_seed(3)
+    lcnn = LFCCLightningModule()
+    path = tmp_path / "lcnn.ckpt"
+    torch.save({"state_dict": lcnn.state_dict()}, path)
+
+    runtime = load_lcnn(path)
+    assert type(runtime) is LCNNModel
+    assert not runtime.training
+    waveform = torch.randn(2, 48000)
+    with torch.no_grad():
+        torch.testing.assert_close(runtime(waveform), lcnn.eval()(waveform), rtol=0, atol=0)
+
     inference = AudioInference.__new__(AudioInference)
-    inference.mel_module = load_mel_cnn(path)
+    inference.lcnn_module = runtime
     captured = []
-    hook = inference.mel_module.model.resnet.layer4.register_full_backward_hook(
+    hook = inference.lcnn_module.model.features[-1].register_full_backward_hook(
         lambda _module, _grad_in, grad_out: captured.append(grad_out[0])
     )
     try:
-        out = inference.generate_gradcam(torch.randn(16000), str(tmp_path / "cam.png"))
+        out = inference.generate_gradcam(torch.randn(48000), str(tmp_path / "cam.png"))
     finally:
         hook.remove()
 

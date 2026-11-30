@@ -4,21 +4,24 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 
 def _analyzer(inference_module):
     analyzer = inference_module.AudioInference.__new__(inference_module.AudioInference)
-    analyzer.mel_module = MagicMock()
+    analyzer.lcnn_module = MagicMock()
+    analyzer._wavlm_input_name = "input_values"
+    analyzer._lcnn_input_name = "input_values"
     return analyzer
 
 
 def test_hooks_are_removed_when_the_backward_pass_fails(inference_module):
     analyzer = _analyzer(inference_module)
-    analyzer.mel_module.side_effect = RuntimeError("backward failed")
-    layer = analyzer.mel_module.model.resnet.layer4
+    analyzer.lcnn_module.side_effect = RuntimeError("backward failed")
+    layer = analyzer.lcnn_module.model.features.__getitem__.return_value
     with pytest.raises(RuntimeError):
-        analyzer.generate_gradcam(MagicMock(), "unused.png")
+        analyzer.generate_gradcam(np.zeros(48000, dtype=np.float32), "unused.png")
     layer.register_forward_hook.return_value.remove.assert_called_once_with()
     layer.register_full_backward_hook.return_value.remove.assert_called_once_with()
 
@@ -32,26 +35,27 @@ def test_gradcam_failure_is_logged_and_leaves_no_partial_heatmap(inference_modul
         raise RuntimeError("savefig failed")
 
     analyzer.generate_gradcam = fail
-    analyzer._try_gradcam(MagicMock(), str(heatmap))
+    analyzer._try_gradcam(np.zeros(48000, dtype=np.float32), str(heatmap))
     assert not heatmap.exists()
 
 
-def test_analysis_completes_without_heatmap_when_gradcam_fails(inference_module, monkeypatch,
-                                                                tmp_path):
+def test_analysis_completes_without_heatmap_when_gradcam_fails(
+    inference_module, monkeypatch, tmp_path
+):
     analyzer = _analyzer(inference_module)
     analyzer._check_duration = MagicMock()
     analyzer._extract_audio = MagicMock()
-    analyzer._load_wav = MagicMock(return_value=MagicMock(__len__=lambda self: 16000))
+    analyzer._load_wav = MagicMock(return_value=np.full(16000, 0.1, dtype=np.float32))
+
     def fail(chunk, path):
         Path(path).write_bytes(b"partial")
         raise RuntimeError("savefig failed")
 
     analyzer.generate_gradcam = MagicMock(side_effect=fail)
-    analyzer.w2v2_session = MagicMock()
-    analyzer.w2v2_session.run.return_value = [[[2.0]]]
-    torch = inference_module.torch
-    monkeypatch.setattr(torch, "sqrt", MagicMock(return_value=1.0))
-    monkeypatch.setattr(inference_module.np, "exp", lambda value: 0.25, raising=False)
+    analyzer.wavlm_session = MagicMock()
+    analyzer.wavlm_session.run.return_value = [np.array([[4.0]], dtype=np.float32)]
+    analyzer.lcnn_session = MagicMock()
+    analyzer.lcnn_session.run.return_value = [np.array([[4.0]], dtype=np.float32)]
     result = analyzer.analyze(str(tmp_path / "input"), mode="accurate")
     analyzer.generate_gradcam.assert_called_once()
     assert result["verdict"] in {"FAKE", "REAL"}

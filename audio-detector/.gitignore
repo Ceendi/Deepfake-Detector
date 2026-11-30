@@ -32,6 +32,11 @@ training/checkpoints/**/*.ckpt
 *.onnx.data
 *.bin
 *.pth
+*.onnx
+*.onnx.data
 
 # Zmienne środowiskowe i klucze
 .env
+
+# Lokalne skrypty pomocnicze / testowe
+mock_test.py

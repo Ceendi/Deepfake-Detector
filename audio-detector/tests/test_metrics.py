@@ -22,7 +22,7 @@ def test_audio_duration_histogram_covers_task_limit(monkeypatch, hard_limit):
         monkeypatch.setattr(prometheus_client, collector,
                             partial(getattr(prometheus_client, collector), registry=registry))
     for name in ("torch", "soundfile", "onnxruntime", "matplotlib", "matplotlib.figure",
-                 "matplotlib.image", "src.models.mel_cnn"):
+                 "matplotlib.image", "src.models.mel_cnn", "src.models.lcnn"):
         monkeypatch.setitem(sys.modules, name, MagicMock())
     spec = importlib.util.spec_from_file_location(
         "src._metrics_inference", Path(__file__).parents[1] / "src/inference.py")

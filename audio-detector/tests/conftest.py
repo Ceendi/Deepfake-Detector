@@ -16,6 +16,7 @@ _HEAVY = [
     "torch", "soundfile", "onnxruntime",
     "matplotlib", "matplotlib.figure", "matplotlib.image",
     "src.models.mel_cnn",  # imports torchaudio/torchvision at module load
+    "src.models.lcnn",  # imports torch at module load
 ]
 
 

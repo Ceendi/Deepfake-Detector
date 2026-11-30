@@ -94,35 +94,42 @@ def test_insights_use_the_published_scale_and_strict_boundary():
     assert "od 0.0s do 2.0s" in generate_insights(above, .5001)[0]
 
 
-@pytest.mark.parametrize("mode,threshold", [("fast", .3049), ("accurate", .3)])
-@pytest.mark.parametrize("raw_score", [.1, .4, .9])
+@pytest.mark.parametrize("mode", ["fast", "accurate"])
+@pytest.mark.parametrize("raw_score", [0.1, 0.4, 0.9])
 def test_real_analyze_path_selects_model_and_builds_contract(
-        inference_module, monkeypatch, tmp_path, mode, threshold, raw_score):
+    inference_module, tmp_path, mode, raw_score
+):
     module = inference_module
-    monkeypatch.setattr(module, "np", np)
     instance = module.AudioInference.__new__(module.AudioInference)
     instance._check_duration = MagicMock()
     instance._extract_audio = MagicMock()
-    waveform = MagicMock()
-    waveform.__len__.return_value = 16000
-    instance._load_wav = MagicMock(return_value=waveform)
+    instance._load_wav = MagicMock(return_value=np.full(16000, 0.1, dtype=np.float32))
     instance.generate_gradcam = MagicMock()
-    instance.mel_module = MagicMock()
-    instance.w2v2_session = MagicMock()
-    instance.w2v2_session.run.return_value = [[[math.log(raw_score / (1 - raw_score))]]]
-    torch = MagicMock()
-    torch.sqrt.return_value = .1
-    torch.sigmoid.return_value.item.return_value = raw_score
-    monkeypatch.setattr(module, "torch", torch)
+    instance.lcnn_module = None
+    instance._wavlm_input_name = "input_values"
+    instance._lcnn_input_name = "input_values"
+
+    cal_logit = math.log(raw_score / (1.0 - raw_score))
+    lcnn_logit = cal_logit + module.LCNN_CALIBRATION_BIAS
+    wavlm_logit = (
+        cal_logit + module.ENSEMBLE_CALIBRATION_BIAS - module.ENSEMBLE_W_LCNN * lcnn_logit
+    ) / module.ENSEMBLE_W_WAVLM
+
+    instance.lcnn_session = MagicMock()
+    instance.lcnn_session.run.return_value = [np.array([[lcnn_logit]], dtype=np.float32)]
+    instance.wavlm_session = MagicMock()
+    instance.wavlm_session.run.return_value = [np.array([[wavlm_logit]], dtype=np.float32)]
+
     result = instance.analyze(str(tmp_path / "input"), mode=mode)
+    threshold = module.DECISION_THRESHOLD
     assert result["prob_fake"] == normalize_audio_score(raw_score, threshold)
     assert result["metadata"]["threshold_used"] == threshold
     assert result["metadata"]["mode_used"] == mode
-    assert result["metadata"]["raw_prob_fake"] == pytest.approx(raw_score)
+    assert result["metadata"]["raw_prob_fake"] == pytest.approx(raw_score, abs=1e-6)
     assert result["metadata"]["segment_predictions"][0]["prob_fake"] == result["prob_fake"]
     if mode == "fast":
-        instance.mel_module.assert_called_once()
-        instance.w2v2_session.run.assert_not_called()
+        instance.lcnn_session.run.assert_called_once()
+        instance.wavlm_session.run.assert_not_called()
     else:
-        instance.w2v2_session.run.assert_called_once()
-        instance.mel_module.assert_not_called()
+        instance.wavlm_session.run.assert_called_once()
+        instance.lcnn_session.run.assert_called_once()
