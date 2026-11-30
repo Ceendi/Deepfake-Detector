@@ -37,3 +37,6 @@ training/checkpoints/**/*.ckpt
 
 # Zmienne środowiskowe i klucze
 .env
+
+# Lokalne skrypty pomocnicze / testowe
+mock_test.py

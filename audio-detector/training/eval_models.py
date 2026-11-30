@@ -31,6 +31,11 @@ import torchaudio
 from sklearn.metrics import roc_auc_score, roc_curve
 from torch.utils.data import DataLoader, Dataset
 
+try:
+    from datasets_v2 import prepare_waveform_window
+except ImportError:
+    from training.datasets_v2 import prepare_waveform_window
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(SCRIPT_DIR, "data")
 SPLITS_DIR = os.path.join(DATA_DIR, "splits")
@@ -87,24 +92,15 @@ class EvalSplitDataset(Dataset):
     def __getitem__(self, idx: int):
         fpath, label, gen = self.rows[idx]
         audio, sr = sf.read(fpath, dtype="float32")
-        if audio.ndim == 2:
-            audio = audio.mean(axis=1)
-        wav = torch.from_numpy(audio)
-        if sr != self.target_sr:
-            if sr not in self.resamplers:
-                self.resamplers[sr] = torchaudio.transforms.Resample(sr, self.target_sr)
-            wav = self.resamplers[sr](wav.unsqueeze(0)).squeeze(0)
-        n = wav.shape[0]
-        if n > self.num_samples:
-            start = (n - self.num_samples) // 2
-            wav = wav[start : start + self.num_samples]
-        elif n < self.num_samples:
-            # Repeat-pad short clips rather than zero-padding dead silence
-            if n > 0:
-                reps = (self.num_samples + n - 1) // n
-                wav = wav.repeat(reps)[: self.num_samples]
-            else:
-                wav = torch.zeros(self.num_samples, dtype=torch.float32)
+        wav = prepare_waveform_window(
+            audio,
+            sr,
+            self.target_sr,
+            self.num_samples,
+            self.resamplers,
+            trim_sil=False,
+            random_crop=False,
+        )
         return wav, label, gen
 
 

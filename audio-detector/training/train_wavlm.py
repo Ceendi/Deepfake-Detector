@@ -15,14 +15,10 @@ Designed for RTX 4060 Ti 8 GB VRAM with desktop-friendly GPU/CPU safeguards:
 """
 
 import argparse
-import ctypes
-import math
 import os
 import time
-from collections import defaultdict
 
 import lightning.pytorch as pl
-import numpy as np
 import torch
 import torch.nn.functional as F
 from lightning.pytorch.callbacks import (
@@ -31,34 +27,27 @@ from lightning.pytorch.callbacks import (
     ModelCheckpoint,
     TQDMProgressBar,
 )
-from sklearn.metrics import roc_curve
 from torch import nn
 from transformers import WavLMConfig, WavLMModel
 
 try:
+    from common import (
+        DirectDiskCheckpointIO,
+        build_cosine_warmup_scheduler,
+        log_multidomain_val_metrics,
+        set_below_normal_priority,
+    )
     from datasets_v2 import DeepfakeDataModuleV2
 except ImportError:
+    from training.common import (
+        DirectDiskCheckpointIO,
+        build_cosine_warmup_scheduler,
+        log_multidomain_val_metrics,
+        set_below_normal_priority,
+    )
     from training.datasets_v2 import DeepfakeDataModuleV2
 
 torch.set_float32_matmul_precision("high")
-
-
-def set_below_normal_priority() -> None:
-    """Lower Windows process priority so desktop/browser stays responsive during training."""
-    if os.name == "nt":
-        try:
-            BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS)
-        except (AttributeError, OSError):
-            return
-
-
-def compute_eer(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    fpr, tpr, _ = roc_curve(y_true, y_score)
-    fnr = 1.0 - tpr
-    idx = int(np.nanargmin(np.abs(fnr - fpr)))
-    return float((fpr[idx] + fnr[idx]) / 2.0)
 
 
 class AttentiveStatsPooling(nn.Module):
@@ -166,45 +155,7 @@ class WavLMLightningModule(pl.LightningModule):
         return loss
 
     def on_validation_epoch_end(self):
-        if not self.val_outputs:
-            return
-        all_preds = torch.cat([o[0] for o in self.val_outputs]).float().numpy()
-        all_targets = torch.cat([o[1] for o in self.val_outputs]).float().numpy()
-        all_sources = [s for o in self.val_outputs for s in o[2]]
-        self.val_outputs.clear()
-
-        if len(np.unique(all_targets)) > 1:
-            global_eer = compute_eer(all_targets, all_preds)
-            acc = float(((all_preds >= 0.5) == all_targets).mean())
-            self.log("val_eer_global", global_eer, prog_bar=False)
-            self.log("val_acc", acc, prog_bar=True)
-
-        # Per-domain EER + Macro EER (primary model selection metric!)
-        by_src = defaultdict(lambda: ([], []))
-        for p, t, s in zip(all_preds, all_targets, all_sources):
-            by_src[s][0].append(p)
-            by_src[s][1].append(t)
-
-        domain_eers = []
-        parts = []
-        for s in sorted(by_src.keys()):
-            ps = np.array(by_src[s][0])
-            ts = np.array(by_src[s][1])
-            if len(np.unique(ts)) > 1:
-                e = compute_eer(ts, ps)
-                domain_eers.append(e)
-                self.log(f"val_eer_{s}", e, prog_bar=False)
-                parts.append(f"{s}={e*100:.2f}%")
-
-        if domain_eers:
-            macro_eer = float(np.mean(domain_eers))
-            self.log("val_macro_eer", macro_eer, prog_bar=True)
-            if not self.trainer.sanity_checking:
-                print(
-                    f"\n[Epoch {self.current_epoch + 1}] val_macro_eer={macro_eer*100:.2f}% | "
-                    + " | ".join(parts),
-                    flush=True,
-                )
+        log_multidomain_val_metrics(self, self.val_outputs, log_global=True)
 
     def configure_optimizers(self):
         backbone_params, head_params = [], []
@@ -224,33 +175,17 @@ class WavLMLightningModule(pl.LightningModule):
             weight_decay=self.hparams.weight_decay,
         )
 
-        steps_per_epoch = max(1, int(self.trainer.estimated_stepping_batches // max(1, self.trainer.max_epochs)))
-        total_steps = max(1, steps_per_epoch * int(self.hparams.schedule_epochs))
-        warmup_steps = max(1, int(total_steps * self.hparams.warmup_fraction))
-
-        def lr_lambda(step: int) -> float:
-            if step < warmup_steps:
-                return float(step + 1) / float(warmup_steps)
-            progress = min(1.0, float(step - warmup_steps) / float(max(1, total_steps - warmup_steps)))
-            return max(0.02, 0.5 * (1.0 + math.cos(math.pi * progress)))
-
-        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+        scheduler = build_cosine_warmup_scheduler(
+            optimizer,
+            self.trainer,
+            self.hparams.schedule_epochs,
+            warmup_fraction=self.hparams.warmup_fraction,
+            min_lr_scale=0.02,
+        )
         return {
             "optimizer": optimizer,
             "lr_scheduler": {"scheduler": scheduler, "interval": "step", "frequency": 1},
         }
-
-
-from lightning.pytorch.plugins.io import TorchCheckpointIO
-
-
-class DirectDiskCheckpointIO(TorchCheckpointIO):
-    """Stream checkpoints directly to a temp file on disk instead of Lightning's in-memory BytesIO."""
-
-    def save_checkpoint(self, checkpoint, path, storage_options=None):
-        tmp_path = str(path) + ".tmp"
-        torch.save(checkpoint, tmp_path)
-        os.replace(tmp_path, path)
 
 
 class GPUThrottleCallback(pl.Callback):
@@ -308,7 +243,7 @@ def main():
     )
     if args.init_weights and not args.resume:
         print(f"Initializing weights from {args.init_weights} ...")
-        sd = torch.load(args.init_weights, map_location="cpu", weights_only=False)["state_dict"]
+        sd = torch.load(args.init_weights, map_location="cpu", weights_only=True)["state_dict"]
         model.load_state_dict(sd, strict=True)
 
     best_cb = ModelCheckpoint(

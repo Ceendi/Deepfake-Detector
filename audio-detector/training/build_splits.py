@@ -162,11 +162,13 @@ def build_mlaad_tiny() -> None:
 
     # Real (M-AILABS EN): files live flat in original/en/ -> group by book/narrator prefix
     import re
+    book_suffix_re = re.compile(r"_(?:\d+_f\d+|f\d+|\d+_[a-z]+_64kb)")
     real_by_group = defaultdict(list)
     for root, _, files in os.walk(real_en):
         audio_files = [fn for fn in sorted(files) if fn.lower().endswith((".wav", ".flac", ".mp3"))]
         for fn in audio_files:
-            book_prefix = re.sub(r"_\d+_f\d+.*$|_f\d+.*$|_\d+_[a-z]+_64kb.*$", "", fn)
+            match = book_suffix_re.search(fn)
+            book_prefix = fn[: match.start()] if match else fn
             real_by_group[book_prefix].append(
                 (rel(os.path.join(root, fn)), 0, "mlaad_en", "bonafide", f"mailabs_{book_prefix}")
             )

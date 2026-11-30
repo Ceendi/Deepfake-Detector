@@ -21,9 +21,12 @@ from sklearn.metrics import (
 )
 from tqdm import tqdm
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+TRAINING_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(TRAINING_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
+
+from training.datasets_v2 import prepare_waveform_window
 
 SAMPLE_RATE = 16000
 WINDOW_SEC = 3.0
@@ -33,15 +36,15 @@ ENSEMBLE_CALIBRATION_BIAS = 3.00
 LCNN_CALIBRATION_BIAS = 1.04
 
 WAVLM_CKPT = os.path.join(
-    "training", "checkpoints", "wavlm_base_plus", "wavlm-v2-epoch=04-val_macro_eer=0.0222.ckpt"
+    TRAINING_DIR, "checkpoints", "wavlm_base_plus", "wavlm-v2-epoch=04-val_macro_eer=0.0222.ckpt"
 )
 LCNN_CKPT = os.path.join(
-    "training", "checkpoints", "lcnn_logspec", "lcnn-epoch=14-val_macro_eer=0.0380.ckpt"
+    TRAINING_DIR, "checkpoints", "lcnn_logspec", "lcnn-epoch=14-val_macro_eer=0.0380.ckpt"
 )
 WAVLM_INT8_ONNX = os.path.join(
-    "training", "checkpoints", "wavlm_base_plus", "wavlm_base_plus_int8.onnx"
+    TRAINING_DIR, "checkpoints", "wavlm_base_plus", "wavlm_base_plus_int8.onnx"
 )
-LCNN_ONNX = os.path.join("training", "checkpoints", "lcnn_logspec", "lcnn_logspec.onnx")
+LCNN_ONNX = os.path.join(TRAINING_DIR, "checkpoints", "lcnn_logspec", "lcnn_logspec.onnx")
 
 _RESAMPLERS: dict[int, torchaudio.transforms.Resample] = {}
 
@@ -63,31 +66,16 @@ def compute_eer(y_true, y_score):
 
 def load_audio(file_path, target_sr=SAMPLE_RATE, window_sec=WINDOW_SEC):
     audio_data, sr = sf.read(file_path, dtype="float32")
-    if audio_data.ndim == 1:
-        waveform = torch.from_numpy(audio_data).unsqueeze(0)
-    else:
-        waveform = torch.from_numpy(audio_data.mean(axis=1)).unsqueeze(0)
-
-    if sr != target_sr:
-        if sr not in _RESAMPLERS:
-            _RESAMPLERS[sr] = torchaudio.transforms.Resample(orig_freq=sr, new_freq=target_sr)
-        waveform = _RESAMPLERS[sr](waveform)
-
-    signal = waveform.squeeze(0)
-    num_samples_needed = round(window_sec * target_sr)
-    current_samples = signal.shape[0]
-
-    if current_samples > num_samples_needed:
-        start_idx = (current_samples - num_samples_needed) // 2
-        signal = signal[start_idx : start_idx + num_samples_needed]
-    elif current_samples < num_samples_needed:
-        if current_samples > 0:
-            reps = (num_samples_needed + current_samples - 1) // current_samples
-            signal = signal.repeat(reps)[:num_samples_needed]
-        else:
-            signal = torch.zeros(num_samples_needed, dtype=torch.float32)
-
-    return signal.unsqueeze(0)
+    wav = prepare_waveform_window(
+        audio_data,
+        sr,
+        target_sr,
+        round(window_sec * target_sr),
+        _RESAMPLERS,
+        trim_sil=False,
+        random_crop=False,
+    )
+    return wav.unsqueeze(0)
 
 
 def eval_predictor(predict_prob_fn, samples, window_sec=WINDOW_SEC):
@@ -194,7 +182,7 @@ def main():
     random.seed(42)
     print(f"Using device: {args.device} | window_sec={args.window_sec}")
 
-    base_data = os.path.join("training", "data")
+    base_data = os.path.join(TRAINING_DIR, "data")
     splits_dir = os.path.join(base_data, "splits")
 
     print("\nPreparing leak-free evaluation datasets...")
@@ -247,11 +235,12 @@ def main():
                 f"EER: {res['eer']:.4f} | ROC-AUC: {res['roc_auc']:.4f}"
             )
 
-    with open("eval_results_summary.json", "w", encoding="utf-8") as f:
+    summary_path = os.path.join(PROJECT_ROOT, "eval_results_summary.json")
+    with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=4)
 
     print("\n" + "=" * 50)
-    print("All evaluations finished! Results saved to eval_results_summary.json")
+    print(f"All evaluations finished! Results saved to {summary_path}")
 
 
 if __name__ == "__main__":

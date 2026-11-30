@@ -87,7 +87,7 @@ def lnl_convolutive_noise(
 ) -> np.ndarray:
     """Algorithm 1: Linear and non-linear convolutive noise (channel/mic distortion)."""
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
     x64 = x.astype(np.float64, copy=False)
     y = np.zeros_like(x64)
     for i in range(n_f):
@@ -115,7 +115,7 @@ def isd_additive_noise(
 ) -> np.ndarray:
     """Algorithm 2: Impulsive signal-dependent additive noise."""
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
     beta = int(_rand_range(rng, 0.0, p_percent))
     n = x.shape[0]
     n_pts = int(n * (beta / 100.0))
@@ -147,7 +147,7 @@ def ssi_additive_noise(
 ) -> np.ndarray:
     """Algorithm 3: Stationary signal-independent colored additive noise."""
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
     x64 = x.astype(np.float64, copy=False)
     noise = rng.normal(0.0, 1.0, size=x64.shape[0])
     b = _gen_notch_coeffs(
@@ -168,7 +168,7 @@ def telephony_bandlimit(
 ) -> np.ndarray:
     """Simulate narrowband telephony / VoIP / messaging codec bandwidth loss (e.g. 8 kHz)."""
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
     # Low-pass between 3200 Hz and 6800 Hz + optional mild mu-law companding
     cutoff = _rand_range(rng, 3200.0, 6800.0)
     sos = signal.butter(4, cutoff / (fs / 2.0), btype="low", output="sos")
@@ -198,14 +198,27 @@ class RawBoostAugmenter:
         p_rawboost: float = 0.65,
         p_telephony: float = 0.25,
         p_gain: float = 0.5,
+        seed: int = 42,
     ):
         self.fs = fs
         self.p_rawboost = p_rawboost
         self.p_telephony = p_telephony
         self.p_gain = p_gain
+        self.seed = seed
+        self._rng_pid: int | None = None
+        self._rng: np.random.Generator | None = None
+
+    def _get_rng(self) -> np.random.Generator:
+        import os
+
+        pid = os.getpid()
+        if self._rng is None or self._rng_pid != pid:
+            self._rng_pid = pid
+            self._rng = np.random.default_rng(self.seed + pid)
+        return self._rng
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
-        rng = np.random.default_rng()
+        rng = self._get_rng()
         y = x.astype(np.float32, copy=True)
 
         if rng.random() < self.p_rawboost:

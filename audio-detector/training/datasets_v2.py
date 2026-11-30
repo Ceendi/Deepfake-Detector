@@ -70,6 +70,45 @@ def trim_silence(
     return wav[start:end]
 
 
+def prepare_waveform_window(
+    audio: np.ndarray,
+    sr: int,
+    target_sr: int,
+    target_samples: int,
+    resamplers: dict[int, torchaudio.transforms.Resample],
+    *,
+    trim_sil: bool = False,
+    random_crop: bool = False,
+) -> torch.Tensor:
+    """Convert raw audio to mono, optionally trim silence, resample, and crop/repeat-pad."""
+    if audio.ndim == 2:
+        audio = audio.mean(axis=1)
+    if trim_sil:
+        audio = trim_silence(audio)
+
+    wav = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
+    if sr != target_sr:
+        if sr not in resamplers:
+            resamplers[sr] = torchaudio.transforms.Resample(sr, target_sr)
+        wav = resamplers[sr](wav.unsqueeze(0)).squeeze(0)
+
+    n = wav.shape[0]
+    if n > target_samples:
+        if random_crop:
+            start = torch.randint(0, n - target_samples + 1, (1,)).item()
+        else:
+            start = (n - target_samples) // 2
+        wav = wav[start : start + target_samples]
+    elif n < target_samples:
+        if n > 0:
+            reps = (target_samples + n - 1) // n
+            wav = wav.repeat(reps)[:target_samples]
+        else:
+            wav = torch.zeros(target_samples, dtype=torch.float32)
+
+    return wav
+
+
 def _load_csv_rows(csv_path: str) -> list[tuple[str, int, str, str]]:
     """Returns list of (abs_path, label, source, generator)."""
     rows = []
@@ -191,28 +230,15 @@ class MultiSourceTrainDataset(Dataset):
         except (OSError, RuntimeError, ValueError):
             return self.__getitem__(random.randrange(len(self.slots)))
 
-        if audio.ndim == 2:
-            audio = audio.mean(axis=1)
-        if self.trim_sil:
-            audio = trim_silence(audio)
-
-        wav = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
-        if sr != self.target_sr:
-            if sr not in self.resamplers:
-                self.resamplers[sr] = torchaudio.transforms.Resample(sr, self.target_sr)
-            wav = self.resamplers[sr](wav.unsqueeze(0)).squeeze(0)
-
-        # Crop or repeat-pad to max_samples (collator may crop shorter for multi-duration batch)
-        n = wav.shape[0]
-        if n > self.max_samples:
-            start = torch.randint(0, n - self.max_samples + 1, (1,)).item()
-            wav = wav[start : start + self.max_samples]
-        elif n < self.max_samples:
-            if n > 0:
-                reps = (self.max_samples + n - 1) // n
-                wav = wav.repeat(reps)[: self.max_samples]
-            else:
-                wav = torch.zeros(self.max_samples, dtype=torch.float32)
+        wav = prepare_waveform_window(
+            audio,
+            sr,
+            self.target_sr,
+            self.max_samples,
+            self.resamplers,
+            trim_sil=self.trim_sil,
+            random_crop=True,
+        )
 
         if self.augmenter is not None:
             wav = torch.from_numpy(self.augmenter(wav.numpy()))
@@ -268,28 +294,15 @@ class MultiDomainValDataset(Dataset):
     def __getitem__(self, idx: int):
         fpath, label, source, _gen = self.samples[idx]
         audio, sr = sf.read(fpath, dtype="float32")
-        if audio.ndim == 2:
-            audio = audio.mean(axis=1)
-        if self.trim_sil:
-            audio = trim_silence(audio)
-
-        wav = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32))
-        if sr != self.target_sr:
-            if sr not in self.resamplers:
-                self.resamplers[sr] = torchaudio.transforms.Resample(sr, self.target_sr)
-            wav = self.resamplers[sr](wav.unsqueeze(0)).squeeze(0)
-
-        n = wav.shape[0]
-        if n > self.num_samples:
-            start = (n - self.num_samples) // 2
-            wav = wav[start : start + self.num_samples]
-        elif n < self.num_samples:
-            if n > 0:
-                reps = (self.num_samples + n - 1) // n
-                wav = wav.repeat(reps)[: self.num_samples]
-            else:
-                wav = torch.zeros(self.num_samples, dtype=torch.float32)
-
+        wav = prepare_waveform_window(
+            audio,
+            sr,
+            self.target_sr,
+            self.num_samples,
+            self.resamplers,
+            trim_sil=self.trim_sil,
+            random_crop=False,
+        )
         return wav, torch.tensor(label, dtype=torch.float32), source
 
 
