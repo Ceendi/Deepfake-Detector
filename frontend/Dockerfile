@@ -1,5 +1,5 @@
 # Production SPA: static Vite build served by unprivileged nginx, /api proxied to the gateway.
-FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
+FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Skips the husky prepare hook: there is no Git checkout inside the build.
@@ -18,7 +18,7 @@ ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \
 RUN ./node_modules/.bin/vite build && \
     node nginx/render-csp.mjs dist/index.html nginx/default.conf.template > /app/default.conf.template
 
-FROM ghcr.io/nginx/nginx-unprivileged:1.30.8-alpine3.24@sha256:637c35e46af7bc0dd3d3bcf7162e004e13ab3b370fde7cd416e2ac410b5a985a
+FROM ghcr.io/nginx/nginx-unprivileged:1.31.10-alpine3.24@sha256:2f67b750ab262c5821e067286dd0dc1adaee0ee8418fbe4956e751ac614b668a
 # Takes Alpine security fixes released after the base image was built.
 USER root
 RUN apk upgrade --no-cache
