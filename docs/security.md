@@ -124,22 +124,15 @@ list reflects the current deployment.
 Reviewed SonarCloud exceptions (operator-supplied CLI paths, the contract upload limit, an
 immutable migration) are recorded with their reason in `sonar-project.properties`.
 
-### Temporary Grafana risk acceptance
+### Risk acceptance
 
-The repository owner approved accepting CVE-2026-56857 in Grafana 13.2.5 through
-**12 November 2026, Europe/Warsaw**. The machine-readable entry in
-[`infra/security/accepted-risks.json`](../infra/security/accepted-risks.json) expires at
-`2026-11-13T00:00:00+01:00` (exclusive). It matches the exact image digest, Go package version
-and six bundled-plugin binary paths, so a different image, target or new CRITICAL still blocks.
+[`infra/security/accepted-risks.json`](../infra/security/accepted-risks.json) lets the Compose
+scan accept a CRITICAL finding temporarily. Each entry matches an exact image digest, package
+version and target paths and must carry an expiry with a timezone; after expiry the finding
+blocks again. Publishing gates never load this file. Adding an entry needs explicit owner approval.
 
-This is a temporary acceptance for the local/demo deployment while upstream plugin packages
-are fixed. Grafana HTTP is bound to loopback and anonymous access is disabled; these controls
-limit exposure but do not remove the vulnerability. The Compose scan still reports every
-finding in raw JSON, SARIF, Code Scanning and the job summary. An active acceptance emits a
-GitHub warning and allows the job to pass. After expiry the finding blocks automatically.
-Publishing gates do not load this acceptance file and remain strict for every CRITICAL.
-Remove the entry once an updated official image passes the scan; extending it needs explicit
-owner approval. No application setting or plugin is changed by this acceptance.
+The list is currently empty: the Grafana 13.2.5 acceptance for CVE-2026-56857 expired on
+13 November 2026 and Grafana 13.2.7 no longer ships the finding.
 
 ## Known gaps
 

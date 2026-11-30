@@ -53,7 +53,7 @@ import static org.mockito.Mockito.*;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Testcontainers
 class AnalysisFileResolutionIntegrationTest {
-    @Container static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
+    @Container static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24");
     static final UUID FILE = UUID.randomUUID();
     static final AtomicInteger status = new AtomicInteger(200);
     static volatile String body;

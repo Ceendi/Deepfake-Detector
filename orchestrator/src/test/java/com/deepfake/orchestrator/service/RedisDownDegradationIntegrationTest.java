@@ -61,10 +61,10 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 class RedisDownDegradationIntegrationTest {
 
     @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine3.24");
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24");
     @Container
     static final GenericContainer<?> redis =
-            new GenericContainer<>(DockerImageName.parse("redis:8.10.2-alpine")).withExposedPorts(6379);
+            new GenericContainer<>(DockerImageName.parse("redis:8.12.0-alpine")).withExposedPorts(6379);
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {

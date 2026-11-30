@@ -1,7 +1,7 @@
 services:
   rabbit:
     # Management API: run.sh provisions the production least-privilege users with it.
-    image: rabbitmq:4.3.6-management-alpine
+    image: rabbitmq:4.3.8-management-alpine
     environment:
       RABBITMQ_DEFAULT_USER: test
       RABBITMQ_DEFAULT_PASS: test
@@ -14,7 +14,7 @@ services:
       timeout: 5s
       retries: 60
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.12.0-alpine
     ports:
       - '127.0.0.1::6379'
     healthcheck:
