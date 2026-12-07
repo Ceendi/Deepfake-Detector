@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -11,7 +12,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from test_discovery import HTTP, ROOT, available_test_ports, command, resolved_compose
+from test_discovery import (
+    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, prebuilt_tag,
+    resolved_compose, run_tests_in_parallel, tune_disposable_services,
+)
 
 MEMORY_MIB = {'prometheus': 512, 'loki': 512, 'tempo': 512, 'grafana': 256, 'alloy': 256}
 
@@ -42,8 +46,11 @@ class MonitoringConfigurationTest(unittest.TestCase):
 class MonitoringValidationTest(unittest.TestCase):
     def test_native_validators_accept_config_and_reject_broken_input(self):
         services = resolved_compose()['services']
-        command('docker', 'compose', '--env-file', str(ROOT / '.env.example'),
-                '--profile', 'monitoring', 'build', 'alloy')
+        if prebuilt_tag():
+            apply_prebuilt_images({'alloy': services['alloy']})
+        else:
+            command('docker', 'compose', '--env-file', str(ROOT / '.env.example'),
+                    '--profile', 'monitoring', 'build', 'alloy')
         for name, entrypoint, args, relative in (
             ('prometheus', '/bin/promtool', ('check', 'config'), 'prometheus/prometheus.yml'),
             ('loki', '/usr/bin/loki', ('-verify-config=true', '-config.file='), 'loki/loki-config.yaml'),
@@ -89,6 +96,7 @@ class MonitoringIntegrationTest(unittest.TestCase):
         prometheus = services['prometheus']
         prometheus.pop('profiles', None)
         prometheus['ports'][0]['published'] = str(port)
+        tune_disposable_services({'prometheus': prometheus}, healthcheck_interval='2s')
         # Serve real HTTP metrics without loading ML models or consuming worker queues.
         # Concurrent like uvicorn: a timed-out scrape of a removed replica keeps retrying its SYN
         # and can connect to the next replica that reuses the IP, leaving an idle socket that
@@ -145,14 +153,19 @@ class MonitoringIntegrationTest(unittest.TestCase):
                             '--scale', 'audio-detector=' + str(replicas))
                     self.eventually(lambda: targets_match(replicas))
             finally:
-                compose('down', '--volumes', '--remove-orphans')
+                compose('down', '-t', '1', '--volumes', '--remove-orphans')
 
     def test_hardened_stack_starts_and_only_collects_its_own_project(self):
         config = resolved_compose()
-        command('docker', 'compose', '--env-file', str(ROOT / '.env.example'),
-                '--profile', 'monitoring', 'build', 'alloy')
         project = 'monitoring-test-' + uuid.uuid4().hex[:12]
         services = {name: config['services'][name] for name in MEMORY_MIB}
+        if prebuilt_tag():
+            build_args = apply_prebuilt_images(services)
+        else:
+            command('docker', 'compose', '--env-file', str(ROOT / '.env.example'),
+                    '--profile', 'monitoring', 'build', 'alloy')
+            build_args = []
+        tune_disposable_services(services, healthcheck_interval='2s')
         prometheus_port, loki_port, tempo_port, grafana_port, alloy_port = available_test_ports(5)
         ports = dict(zip(MEMORY_MIB, (prometheus_port, loki_port, tempo_port, grafana_port, alloy_port)))
         for name, service in services.items():
@@ -176,9 +189,9 @@ class MonitoringIntegrationTest(unittest.TestCase):
             return command('docker', 'compose', '--project-name', project,
                            '-f', str(compose_file), *args)
 
-        self.addCleanup(compose, 'down', '--volumes', '--remove-orphans')
+        self.addCleanup(compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         try:
-            compose('up', '-d', '--wait', '--wait-timeout', '180')
+            compose('up', '-d', *build_args, '--wait', '--wait-timeout', '180')
 
             def ready():
                 for name, path in (('prometheus', '/-/ready'), ('loki', '/ready'),
@@ -244,9 +257,15 @@ class MonitoringIntegrationTest(unittest.TestCase):
                 last_error = error
                 if isinstance(error, HTTPError):
                     error.close()
-                time.sleep(2)
+                time.sleep(0.5)
         self.fail(str(last_error))
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 1:
+        sys.exit(run_tests_in_parallel(__file__, [
+            ['MonitoringConfigurationTest', 'MonitoringValidationTest'],
+            ['MonitoringIntegrationTest.test_detector_dns_targets_follow_replica_scaling'],
+            ['MonitoringIntegrationTest.test_hardened_stack_starts_and_only_collects_its_own_project'],
+        ]))
     unittest.main(verbosity=2)

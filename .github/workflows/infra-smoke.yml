@@ -23,6 +23,8 @@ jobs:
       run: ${{ steps.scope.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,14 +44,29 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare monitoring image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            prometheus loki tempo grafana alloy rabbitmq-init
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
       - run: python3 infra/tests/test_ci_reliability.py
       - run: python3 infra/tests/test_ci_scope.py
       - run: python3 infra/tests/test_java_platform.py
       - run: python3 infra/tests/test_live_acceptance.py
       - run: python3 infra/tests/test_test_ports.py
-      - run: python3 infra/tests/test_monitoring_configuration.py
       - run: python3 infra/tests/test_compose_images.py
       - run: python3 infra/tests/test_e2e_ml.py
+      - name: Run monitoring configuration and startup tests
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_monitoring_configuration.py
 
   observability-configuration:
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
@@ -64,12 +81,54 @@ jobs:
   core-reliability:
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     needs: changes
-    name: Core restart, persistence and replica monitoring
+    name: Core restart, persistence and liveness
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 infra/tests/test_core_reliability.py
+      - name: Prepare core image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            --profile core prometheus
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
+      - name: Run core reliability tests
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+          CORE_RELIABILITY_GROUP: main
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_core_reliability.py
+
+  core-replica-scaling:
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    needs: changes
+    name: Core replica monitoring and scaling
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare replica scaling image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            postgres seaweedfs-init seaweedfs seaweedfs-bucket-init eureka-server file-service prometheus
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
+      - name: Run replica scaling monitoring test
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+          CORE_RELIABILITY_GROUP: scaling
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_core_reliability.py
 
   tempo:
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
@@ -79,6 +138,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pre-pull Tempo images
+        run: |
+          python3 infra/ci/bake_plan.py --pull-file pull-images.txt --extra-pull grafana/tempo:2.10.6 tempo
+          xargs -P 4 -n 1 docker pull -q < pull-images.txt
       - run: python3 infra/tests/test_tempo.py
 
   keycloak:
@@ -89,7 +152,22 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 infra/tests/test_keycloak.py
+      - name: Prepare Keycloak image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            --extra-pull axllent/mailpit:v1.31.4 keycloak keycloak-db keycloak-config-cli
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 4 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
+      - name: Run Keycloak security tests
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_keycloak.py
       - run: python3 infra/tests/test_security_report.py
       - run: python3 infra/tests/test_security_configuration.py
 
@@ -101,7 +179,22 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 infra/tests/test_discovery.py
+      - name: Prepare discovery image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            --profile core --extra-pull keycloak-base
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
+      - name: Run discovery tests
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_discovery.py
 
   analysis-file-ownership:
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
@@ -111,7 +204,23 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 infra/tests/test_analysis_file_ownership.py
+      - name: Prepare ownership image build and pulls
+        run: |
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json --pull-file pull-images.txt \
+            postgres redis rabbitmq rabbitmq-init seaweedfs seaweedfs-init seaweedfs-bucket-init \
+            file-service orchestrator --extra-pull keycloak-base
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          files: bake.json
+          load: true
+      - name: Run analysis file ownership tests
+        env:
+          DEEPFAKE_PREBUILT_TAG: ci-local
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          python3 infra/tests/test_analysis_file_ownership.py
 
   s3-configuration:
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
@@ -121,6 +230,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pre-pull S3 test images
+        run: |
+          python3 infra/ci/bake_plan.py --pull-file pull-images.txt \
+            --extra-pull fullstorydev/grpcurl:v1.9.3@sha256:085e183ca334eb4e81ca81ee12cbb2b2737505d1d77f5e33dabc5d066593d998 \
+            seaweedfs-init seaweedfs seaweedfs-bucket-init
+          xargs -P 4 -n 1 docker pull -q < pull-images.txt
       - run: python3 infra/tests/test_s3_configuration.py
 
   rabbitmq-users:
@@ -131,6 +246,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pre-pull RabbitMQ images
+        run: |
+          python3 infra/ci/bake_plan.py --pull-file pull-images.txt rabbitmq rabbitmq-init
+          xargs -P 4 -n 1 docker pull -q < pull-images.txt
       - run: python3 infra/tests/test_rabbitmq_users.py
 
   orchestrator-verify:
@@ -160,12 +279,14 @@ jobs:
   infra-ok:
     name: infra-ok
     if: always()
-    needs: [changes, monitoring-configuration, observability-configuration, core-reliability, tempo, keycloak, discovery, analysis-file-ownership, s3-configuration, rabbitmq-users, orchestrator-verify]
+    needs: [changes, monitoring-configuration, observability-configuration, core-reliability, core-replica-scaling, tempo, keycloak, discovery, analysis-file-ownership, s3-configuration, rabbitmq-users, orchestrator-verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
       - env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 infra/ci/check_jobs.py <<< "$NEEDS"

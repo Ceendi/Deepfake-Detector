@@ -18,7 +18,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from test_discovery import ROOT, HTTP, command, resolved_compose, available_test_ports, keycloak_base_image
+from test_discovery import (
+    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, keycloak_base_image,
+    resolved_compose, tune_disposable_services,
+)
 
 
 class AnalysisFileOwnershipTest(unittest.TestCase):
@@ -46,7 +49,7 @@ class AnalysisFileOwnershipTest(unittest.TestCase):
             except (URLError, AssertionError, OSError, subprocess.CalledProcessError):
                 if time.monotonic() >= deadline:
                     raise
-                time.sleep(2)
+                time.sleep(0.5)
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='analysis-ownership-')
@@ -68,8 +71,6 @@ class AnalysisFileOwnershipTest(unittest.TestCase):
             if name in ports:
                 service['ports'] = [{'target': targets[name], 'published': str(ports[name]), 'host_ip': '127.0.0.1'}]
             service.get('depends_on', {}).pop('eureka-server', None)
-            if 'build' in service:
-                service['image'] = project + '-' + name  # Never retag a developer's application image.
             if name in ('file-service', 'orchestrator'):
                 service['environment'].update({
                     'JWT_ISSUER_URI': issuer,
@@ -102,16 +103,25 @@ class AnalysisFileOwnershipTest(unittest.TestCase):
         services['keycloak']['image'] = keycloak_base_image()
         services['keycloak']['command'] = ['start-dev', '--import-realm']
         services['keycloak']['environment']['KC_HOSTNAME'] = 'http://keycloak:8080'
+        build_args = apply_prebuilt_images(
+            services,
+            local_retag=[(n, project + '-' + n) for n, svc in services.items() if 'build' in svc],
+        )
+        tune_disposable_services(
+            services,
+            lift_cpu=('seaweedfs-init', 'seaweedfs-bucket-init', 'keycloak', 'postgres', 'keycloak-db'),
+            healthcheck_interval='2s',
+        )
         self.compose_file.write_text(json.dumps({
             'name': project, 'services': services,
             'volumes': {name: {'name': project + '-' + name} for name in (
                 'pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata', 'seaweedconfig', 'keycloak-pgdata')},
             'networks': {'deepfake': {'name': project + '-network'}},
         }))
-        self.addCleanup(self.compose, 'down', '--volumes', '--remove-orphans')
+        self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         self.addCleanup(self.failure_logs)
         print('Starting isolated Compose project ' + project, flush=True)
-        self.compose('up', '-d', '--build', '--wait', '--wait-timeout', '300')
+        self.compose('up', '-d', *build_args, '--wait', '--wait-timeout', '300')
         self.files = 'http://' + self.compose('port', 'file-service', '8081')
         self.orchestrator = 'http://' + self.compose('port', 'orchestrator', '8082')
         self.identity = 'http://' + self.compose('port', 'keycloak', '8080')
