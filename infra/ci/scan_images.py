@@ -21,6 +21,8 @@ import bake_plan  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 REPORT_SCRIPT = ROOT / 'infra/security/report.py'
 ACCEPTED_RISKS = ROOT / 'infra/security/accepted-risks.json'
+# The workflow caches <runner temp>/trivy-cache/{db,java-db}; a private runner directory, not /tmp.
+CACHE_DIR = Path(os.environ.get('RUNNER_TEMP') or Path.home() / '.cache') / 'trivy-cache'
 JAVA_IMAGES = frozenset({
     'gateway',
     'eureka-server',
@@ -204,7 +206,6 @@ def main(argv=None):
     for mode_name in ('built', 'upstream'):
         sub = subparsers.add_parser(mode_name)
         sub.add_argument('--tag', default='ci-local', help='Local-only tag for built images')
-        sub.add_argument('--cache-dir', type=Path, default=Path('/tmp/trivy-cache'))
         sub.add_argument('--out-dir', type=Path, default=Path('trivy-out'))
         sub.add_argument('--workers', type=int, default=4)
         sub.add_argument('--accepted-risks', type=Path, default=ACCEPTED_RISKS)
@@ -224,7 +225,7 @@ def main(argv=None):
         need_java_db = any(scope in JAVA_IMAGES for scope in args.scopes)
         return run_scans(
             entries,
-            cache_dir=args.cache_dir,
+            cache_dir=CACHE_DIR,
             out_dir=args.out_dir,
             workers=args.workers,
             local_only=True,
@@ -233,10 +234,10 @@ def main(argv=None):
             fail_on_fixed_high=args.fail_on_fixed_high,
         )
 
-    warm_trivy_dbs(args.cache_dir, need_java_db=False)
+    warm_trivy_dbs(CACHE_DIR, need_java_db=False)
     return run_scans(
         upstream,
-        cache_dir=args.cache_dir,
+        cache_dir=CACHE_DIR,
         out_dir=args.out_dir,
         workers=args.workers,
         local_only=False,
