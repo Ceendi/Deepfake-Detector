@@ -1,7 +1,8 @@
 {
+  "AmqpDatabaseOutageIntegrationTest": 70,
   "AmqpFailurePolicyIntegrationTest": 57,
   "AmqpFailurePolicyTest": 0,
-  "AmqpProgressCommitIntegrationTest": 84,
+  "AmqpProgressCommitIntegrationTest": 45,
   "AmqpRecoveryControlTest": 5,
   "AnalysisCacheDegradationTest": 0,
   "AnalysisCacheIntegrationTest": 1,
