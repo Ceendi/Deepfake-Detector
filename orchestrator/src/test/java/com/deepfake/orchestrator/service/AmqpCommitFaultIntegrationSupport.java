@@ -37,7 +37,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.lifecycle.Startables;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 import com.deepfake.orchestrator.cache.AnalysisCache;
 import com.deepfake.orchestrator.config.RabbitConfig;
 import com.deepfake.orchestrator.config.AmqpRecoveryControl;
@@ -62,22 +63,19 @@ import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 @ImportAutoConfiguration({FlywayAutoConfiguration.class, RabbitAutoConfiguration.class})
 @Import({AnalysisService.class, RabbitConfig.class, AnalysisResultListener.class, DeadLetterListener.class,
         AmqpCommitFaultIntegrationSupport.RedisConfig.class})
+@Testcontainers
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @org.springframework.test.annotation.DirtiesContext(classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class AmqpCommitFaultIntegrationSupport {
     private static final int DATABASE_PORT = availablePort();
     // Docker can reassign ephemeral published ports on restart; the JDBC endpoint must stay stable.
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24")
+    @Container static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24")
             .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
                     new PortBinding(Ports.Binding.bindPort(DATABASE_PORT), new ExposedPort(5432))));
-    static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.12.0-alpine").withExposedPorts(6379);
-    static final GenericContainer<?> broker = new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
+    @Container static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.12.0-alpine").withExposedPorts(6379);
+    @Container static final GenericContainer<?> broker = new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
             .withEnv("RABBITMQ_DEFAULT_USER", "test").withEnv("RABBITMQ_DEFAULT_PASS", "test")
             .withExposedPorts(5672).waitingFor(Wait.forLogMessage(".*Server startup complete.*", 1));
-    static {
-        // Started once per JVM and shared by the subclasses; each test resets tables, faults and queues.
-        Startables.deepStart(postgres, redisContainer, broker).join();
-    }
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", postgres::getUsername);
