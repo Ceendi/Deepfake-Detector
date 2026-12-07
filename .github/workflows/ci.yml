@@ -69,7 +69,7 @@ jobs:
         run: printf '%s\n' "$PR_TITLE" | npx --no-install commitlint --strict
 
   java:
-    name: java (${{ matrix.service }})
+    name: java (${{ matrix.service }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: changes
     # Unselected services compile the classes Sonar needs for Java analysis.
     if: ${{ !cancelled() }}
@@ -77,9 +77,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [gateway, eureka-server, orchestrator, file-service]
+        # The orchestrator suite dominates CI time; infra/ci/test_shards.py splits its classes.
+        include:
+          - service: gateway
+          - service: eureka-server
+          - service: file-service
+          - {service: orchestrator, shard: 1, shards: 4}
+          - {service: orchestrator, shard: 2, shards: 4}
+          - {service: orchestrator, shard: 3, shards: 4}
+          - {service: orchestrator, shard: 4, shards: 4}
     env:
       FULL: ${{ contains(fromJSON(needs.changes.outputs.java || '["gateway","eureka-server","orchestrator","file-service"]'), matrix.service) }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
+      ARTIFACT: test-results-java-${{ matrix.service }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -108,19 +119,27 @@ jobs:
         run: |
           grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g'
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y ffmpeg
+          sudo apt-get $APT_OPTS install -y --no-install-recommends ffmpeg
       - name: verify
         if: env.FULL == 'true'
         working-directory: ${{ matrix.service }}
-        run: ./mvnw -B verify -Dsurefire.rerunFailingTestsCount=2
+        run: |
+          selection=()
+          if [[ -n "$SHARD" ]]; then
+            selection=("-Dtest=$(python3 ../infra/ci/test_shards.py "$SERVICE" "$SHARD" "$SHARDS")")
+          fi
+          ./mvnw -B verify -Dsurefire.rerunFailingTestsCount=2 "${selection[@]}"
+        env:
+          SERVICE: ${{ matrix.service }}
+      # One shard is enough to hand Sonar the classes of an unchanged service.
       - name: compile only (no change in this service)
-        if: env.FULL != 'true'
+        if: env.FULL != 'true' && (matrix.shard || 1) == 1
         working-directory: ${{ matrix.service }}
         run: ./mvnw -B -ntp -DskipTests test-compile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && (env.FULL == 'true' || (matrix.shard || 1) == 1)
         with:
-          name: test-results-java-${{ matrix.service }}
+          name: ${{ env.ARTIFACT }}
           path: |
             ${{ matrix.service }}/target/surefire-reports/*.xml
             ${{ matrix.service }}/target/site/jacoco/
@@ -193,11 +212,18 @@ jobs:
           retention-days: 14
 
   worker-redelivery:
-    name: Worker process redelivery (RabbitMQ and Redis)
+    name: Worker process redelivery (RabbitMQ and Redis, ${{ matrix.part }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.detectors != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Each half gets its own broker and Redis; together they select every test exactly once.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: video and permissions, select: not audio}
+          - {part: audio, select: audio}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -209,8 +235,10 @@ jobs:
           python infra/ci/link_detector_runtime.py
       - name: Lint process fixtures
         run: pip install --only-binary ':all:' ruff==0.16.10 && ruff check tests/worker_redelivery
-      - name: Kill, redeliver, confirm, cancel and degrade Redis for both detectors
-        run: tests/worker_redelivery/run.sh
+      - name: Kill, redeliver, confirm, cancel and degrade Redis
+        env:
+          SELECT: ${{ matrix.select }}
+        run: tests/worker_redelivery/run.sh -k "$SELECT"
 
   frontend:
     needs: changes
@@ -351,8 +379,17 @@ jobs:
       SERVICE: ${{ matrix.service }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Reads the layer cache build-push.yml writes for main; never writes, so pull requests
+      # cannot evict it. Changed layers are still rebuilt from this checkout.
       - name: Build the complete detector image
-        run: docker build --build-context detector_runtime=detector-runtime --tag "detector-security:$SERVICE" "$SERVICE"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.service }}
+          build-contexts: detector_runtime=./detector-runtime
+          load: true
+          tags: detector-security:${{ matrix.service }}
+          cache-from: type=gha,scope=${{ matrix.service }}
       - name: Test CPU imports, consumers, checkpoints and ONNX without network
         run: scripts/check-detector-image.sh "$SERVICE" "detector-security:$SERVICE"
       - name: Report all installed OS and Python vulnerabilities
@@ -451,9 +488,18 @@ jobs:
           path: python-reports/tools
       - name: Put reports where sonar-project.properties expects them
         run: |
-          for service in gateway eureka-server orchestrator file-service; do
+          for dir in java-artifacts/test-results-java-*; do
+            name=${dir#java-artifacts/test-results-java-}
+            service=${name%-shard-*}
+            # Shards cover disjoint test classes; Sonar merges their JaCoCo reports.
+            if [[ "$name" == *-shard-* && -d "$dir/site/jacoco" ]]; then
+              mv "$dir/site/jacoco" "$dir/site/jacoco-${name##*-shard-}"
+            fi
             mkdir -p "$service/target"
-            cp -r "java-artifacts/test-results-java-$service/." "$service/target/"
+            cp -r "$dir/." "$service/target/"
+          done
+          for service in gateway eureka-server orchestrator file-service; do
+            test -d "$service/target/classes" || { echo "::error::no classes for $service"; exit 1; }
           done
           # vitest writes lcov paths relative to frontend/; Sonar resolves them from the repo root.
           if [[ -f frontend/coverage/lcov.info ]]; then sed -i 's|^SF:|SF:frontend/|' frontend/coverage/lcov.info; fi
