@@ -419,6 +419,27 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
                     print(f'{name}: max heap {heap // 1024**2} MiB / '
                           f'container {limit // 1024**2} MiB', flush=True)
 
+    def test_java_aot_cache_loads_under_container_limits(self):
+        for name in JAVA_LIMITS:
+            container = self.containers(name)[0]
+            with self.subTest(service=name):
+                self.assertEqual('444', command('docker', 'exec', container['Id'],
+                                                'stat', '-c', '%a', '/app/app.aot'))
+                maps = command('docker', 'exec', container['Id'], 'grep', 'app.aot', '/proc/1/maps')
+                self.assertIn('/app/app.aot', maps)
+                output = command('docker', 'exec', container['Id'],
+                                 'java', '-XX:AOTCache=app.aot', '-Xlog:aot,aot+codecache*=info',
+                                 '-cp', 'app.jar', '-version')
+                self.assertIn('Opened AOT cache app.aot.', output)
+                self.assertIn('Using AOT-linked classes: true', output)
+                self.assertIn('Early stubs recorded', output)
+                self.assertNotIn('Unable to use AOT Code Cache', output)
+                self.assertNotIn('Unable to map shared spaces', output)
+                for line in output.splitlines():
+                    if any(key in line for key in ('Opened AOT cache', 'AOT code entries',
+                                                   'Using AOT-linked', 'Early stubs')):
+                        print(f'{name}: {line}', flush=True)
+
     def test_broker_and_redis_apply_the_configured_memory_budgets(self):
         memory = self.compose('exec', '-T', 'rabbitmq', 'rabbitmqctl', 'eval',
                               'vm_memory_monitor:get_total_memory().')

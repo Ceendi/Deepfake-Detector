@@ -71,6 +71,26 @@ The `keycloak-config-cli` image is v6.5.1 built from the pinned upstream source 
 dependencies; the source archive is fetched from `codeload.github.com` by commit and SHA-256.
 `infra/tests/test_keycloak.py` checks both imports and the password-reset flow.
 
+## Pre-augmented image and CI test-stack opt-in
+
+`infra/keycloak/Dockerfile` runs `kc.sh build --db=postgres --health-enabled=true --metrics-enabled=true`
+after copying the compiled `keycloak-theme.jar` provider. `docker-compose.yml` keeps `start-dev` and
+persistent Postgres storage as the local development default.
+
+Disposable CI and test stacks that run the built Keycloak image can opt into the pre-augmented boot
+(`start --optimized --http-enabled=true --hostname-strict=false --import-realm`) and a `tmpfs`-backed
+`keycloak-db` by layering `infra/keycloak/compose.optimized.yml`:
+
+```bash
+docker compose -f docker-compose.yml -f infra/keycloak/compose.optimized.yml --profile core --profile auth up -d --wait
+```
+
+(Or set `COMPOSE_FILE=docker-compose.yml:infra/keycloak/compose.optimized.yml`.) The override works
+both with `keycloak-config-cli` (no files in `/opt/keycloak/data/import`) and with test realms
+bind-mounted into `/opt/keycloak/data/import/*.json`. Note: stacks that replace `keycloak` with the
+raw upstream `quay.io/keycloak/keycloak` base image instead of the built image cannot use
+`--optimized`.
+
 ## Policies
 
 - **Passwords:** at least 10 characters with a digit, an upper-case letter, a lower-case letter and

@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      COMPOSE: docker compose -p dfd-e2e --env-file e2e.env -f docker-compose.yml -f e2e.override.yml --profile core --profile auth
+      COMPOSE: docker compose -p dfd-e2e --env-file e2e.env -f docker-compose.yml -f infra/keycloak/compose.optimized.yml -f e2e.override.yml --profile core --profile auth
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
