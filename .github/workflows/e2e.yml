@@ -160,11 +160,14 @@ jobs:
       - name: Wait until the gateway routes to every backend
         run: |
           secret=$(grep -m1 '^LOADTEST_CLIENT_SECRET=' e2e.env | cut -d= -f2-)
-          token=$(curl -fsS http://localhost:8180/realms/deepfake/protocol/openid-connect/token             -d grant_type=client_credentials -d client_id=deepfake-loadtest             --data-urlencode "client_secret=$secret" |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
+          curl -fsS -o token.json http://localhost:8180/realms/deepfake/protocol/openid-connect/token \
+            -d grant_type=client_credentials -d client_id=deepfake-loadtest \
+            --data-urlencode "client_secret=$secret"
+          token=$(jq -r .access_token token.json)
           for path in /api/analysis /api/files/routing-probe; do
             for _ in $(seq 120); do
-              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token"                 "http://127.0.0.1:8080$path")
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:8080$path")
               [[ "$code" =~ ^(000|502|503|504)$ ]] || break
               sleep 1
             done

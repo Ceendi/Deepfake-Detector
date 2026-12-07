@@ -4,7 +4,7 @@ set -euo pipefail
 
 action="${1:-}"
 name="${2:-}"
-if [ -z "$action" ] || [ -z "$name" ]; then
+if [[ -z "$action" || -z "$name" ]]; then
   echo "Usage: $0 <start|wait> <name> [command...]" >&2
   exit 2
 fi
@@ -27,9 +27,9 @@ case "$action" in
     ;;
   wait)
     pid=$(cat "$pid_file")
-    while [ ! -f "$rc" ]; do
+    while [[ ! -f "$rc" ]]; do
       if ! kill -0 "$pid" 2>/dev/null; then
-        [ -f "$rc" ] && break
+        [[ -f "$rc" ]] && break
         echo "Background task '$name' exited without writing status:" >&2
         cat "$log" >&2 || true
         exit 1
@@ -37,7 +37,7 @@ case "$action" in
       sleep 0.2
     done
     code=$(cat "$rc")
-    if [ "$code" != "0" ]; then
+    if [[ "$code" != "0" ]]; then
       echo "Background task '$name' failed (exit $code):" >&2
       cat "$log" >&2 || true
       exit "$code"
