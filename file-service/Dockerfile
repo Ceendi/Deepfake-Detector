@@ -23,7 +23,9 @@ ENV JAVA_TOOL_OPTIONS="-XX:+UseCompactObjectHeaders -XX:MaxRAMPercentage=75"
 # container ergonomics under mem_limit <= 1g so the AOT code cache stays enabled, Hibernate
 # initializes against a declared PostgreSQL product name without touching Postgres, and 0444
 # keeps it read-only.
-RUN FILE_SERVICE_DB_USER=aot FILE_SERVICE_DB_PASSWORD=aot \
+# BuildKit exports its own OTEL_* tracing settings into RUN steps; the app must not see them.
+RUN for v in $(env | grep -o '^OTEL_[A-Z_]*'); do unset "$v"; done \
+    && FILE_SERVICE_DB_USER=aot FILE_SERVICE_DB_PASSWORD=aot \
     EUREKA_USER=aot EUREKA_PASSWORD=aot EUREKA_CSRF_TOKEN=aot \
     S3_FILE_SERVICE_KEY=aot S3_FILE_SERVICE_SECRET=aot \
     LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs \

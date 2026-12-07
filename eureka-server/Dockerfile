@@ -19,7 +19,9 @@ ENV JAVA_TOOL_OPTIONS="-XX:+UseCompactObjectHeaders -XX:MaxRAMPercentage=75"
 # JEP 483 AOT cache trained offline on the runtime JRE and flags; -XX:+UseSerialGC matches
 # container ergonomics under mem_limit <= 1g so the AOT code cache stays enabled, -Xmx512m
 # keeps UseCompressedOops enabled even on high-RAM builders, and 0444 keeps it read-only.
-RUN EUREKA_USER=aot EUREKA_PASSWORD=aot EUREKA_CSRF_TOKEN=aot \
+# BuildKit exports its own OTEL_* tracing settings into RUN steps; the app must not see them.
+RUN for v in $(env | grep -o '^OTEL_[A-Z_]*'); do unset "$v"; done \
+    && EUREKA_USER=aot EUREKA_PASSWORD=aot EUREKA_CSRF_TOKEN=aot \
     LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs \
     java -XX:+UseSerialGC -Xmx512m -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar app.jar \
     && chmod 444 app.aot \
