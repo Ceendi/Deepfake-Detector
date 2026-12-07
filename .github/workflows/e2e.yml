@@ -154,6 +154,23 @@ jobs:
           curl -fsS http://127.0.0.1:4173/config.js | tee /dev/stderr |
             grep -F '"keycloakUrl": "http://localhost:8180"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/api/analysis)" = 401
+      # Compose health does not cover discovery: the gateway's Eureka cache can trail backend
+      # registration by ~30 s and answer 503 meanwhile. The gateway only checks authentication,
+      # so any other status except 401 proves the route reached the service.
+      - name: Wait until the gateway routes to every backend
+        run: |
+          secret=$(grep -m1 '^LOADTEST_CLIENT_SECRET=' e2e.env | cut -d= -f2-)
+          token=$(curl -fsS http://localhost:8180/realms/deepfake/protocol/openid-connect/token             -d grant_type=client_credentials -d client_id=deepfake-loadtest             --data-urlencode "client_secret=$secret" |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
+          for path in /api/analysis /api/files/routing-probe; do
+            for _ in $(seq 120); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token"                 "http://127.0.0.1:8080$path")
+              [[ "$code" =~ ^(000|502|503|504)$ ]] || break
+              sleep 1
+            done
+            echo "$path -> $code"
+            [[ ! "$code" =~ ^(000|401|502|503|504)$ ]]
+          done
       - name: Run Playwright E2E tests
         run: |
           bash infra/ci/bg_run.sh wait playwright
