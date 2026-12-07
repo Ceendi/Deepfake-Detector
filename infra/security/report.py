@@ -40,6 +40,8 @@ def main(arguments=None, *, now=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('report')
     parser.add_argument('--accepted-risks', type=Path)
+    parser.add_argument('--fail-on-fixed-high', action='store_true',
+                        help='Also reject HIGH vulnerabilities that have a listed vendor fix')
     args = parser.parse_args(arguments)
     report = json.loads(Path(args.report).read_text())
     risks = json.loads(args.accepted_risks.read_text()) if args.accepted_risks else []
@@ -50,6 +52,7 @@ def main(arguments=None, *, now=None):
     critical = sum(v['Severity'] == 'CRITICAL' for _, v in rows)
     unfixed = sum(not v.get('FixedVersion') for _, v in rows)
     accepted = 0
+    blocking_fixed_high = 0
     decisions = []
     warnings = set()
     for target, vulnerability in rows:
@@ -64,6 +67,9 @@ def main(arguments=None, *, now=None):
                              f"expires {risk['expires_at']}. {risk['reason']}")
             elif risk:
                 status = 'BLOCKING: acceptance expired ' + risk['expires_at']
+        elif args.fail_on_fixed_high and vulnerability.get('FixedVersion'):
+            blocking_fixed_high += 1
+            status = 'BLOCKING (fixed HIGH)'
         decisions.append((vulnerability, status))
     lines = [
         f'### {report["ArtifactName"]}',
@@ -84,7 +90,7 @@ def main(arguments=None, *, now=None):
             stream.write(summary)
     for warning in sorted(warnings):
         print('::warning::' + warning.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
-    return 1 if critical > accepted else 0
+    return 1 if critical > accepted or blocking_fixed_high > 0 else 0
 
 
 if __name__ == '__main__':
