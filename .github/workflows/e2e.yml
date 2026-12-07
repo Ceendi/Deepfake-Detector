@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           APP_PATHS: >-
-            ^(frontend|gateway|orchestrator|file-service|eureka-server)/|^infra/(keycloak|keycloak-config-cli|postgres|rabbitmq|seaweedfs)/|^docker-compose\.yml$|^\.env\.example$|^\.github/workflows/e2e\.yml$
+            ^(frontend|gateway|orchestrator|file-service|eureka-server)/|^infra/(keycloak|keycloak-config-cli|postgres|rabbitmq|seaweedfs)/|^infra/ci/(bake_plan\.py|bg_run\.sh)$|^docker-compose\.yml$|^\.env\.example$|^\.github/workflows/e2e\.yml$
         run: |
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo "app=true" >> "$GITHUB_OUTPUT"
@@ -50,29 +50,118 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      COMPOSE: docker compose -p dfd-e2e --env-file e2e.env --profile core --profile auth
+      COMPOSE: docker compose -p dfd-e2e --env-file e2e.env -f docker-compose.yml -f e2e.override.yml --profile core --profile auth
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Prepare a disposable environment
-        run: |
-          # Analyses never finish without detectors; uploads come in bursts from parallel tests.
-          sed -e 's/^BACKPRESSURE_MAX_INFLIGHT_PER_USER=.*/BACKPRESSURE_MAX_INFLIGHT_PER_USER=100/' \
-              -e 's/^UPLOAD_MAX_CONCURRENT_PER_USER=.*/UPLOAD_MAX_CONCURRENT_PER_USER=4/' \
-              -e 's|^# KEYCLOAK_REALM_CONFIG=.*|KEYCLOAK_REALM_CONFIG=dev/realm-export.json|' \
-              -e 's/^# UPLOAD_RL_BURST=.*/UPLOAD_RL_BURST=6000/' .env.example > e2e.env
-          grep -qx 'BACKPRESSURE_MAX_INFLIGHT_PER_USER=100' e2e.env
-          grep -qx 'UPLOAD_MAX_CONCURRENT_PER_USER=4' e2e.env
-          grep -qx 'KEYCLOAK_REALM_CONFIG=dev/realm-export.json' e2e.env
-          grep -qx 'UPLOAD_RL_BURST=6000' e2e.env
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --ignore-scripts && cp .env.example .env
-        working-directory: frontend
+      - id: pw
+        run: |
+          version=$(node -p "require('./frontend/package-lock.json').packages['node_modules/@playwright/test'].version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - name: Prepare disposable environment and start background setup
+        run: |
+          # Analyses never finish without detectors; uploads come in bursts from parallel tests.
+          sed -e 's/^DEEPFAKE_IMAGE_TAG=.*/DEEPFAKE_IMAGE_TAG=ci-local/' \
+              -e 's/^BACKPRESSURE_MAX_INFLIGHT_PER_USER=.*/BACKPRESSURE_MAX_INFLIGHT_PER_USER=100/' \
+              -e 's/^UPLOAD_MAX_CONCURRENT_PER_USER=.*/UPLOAD_MAX_CONCURRENT_PER_USER=4/' \
+              -e 's|^# KEYCLOAK_REALM_CONFIG=.*|KEYCLOAK_REALM_CONFIG=dev/realm-export.json|' \
+              -e 's/^# UPLOAD_RL_BURST=.*/UPLOAD_RL_BURST=6000/' .env.example > e2e.env
+          grep -qx 'DEEPFAKE_IMAGE_TAG=ci-local' e2e.env
+          grep -qx 'BACKPRESSURE_MAX_INFLIGHT_PER_USER=100' e2e.env
+          grep -qx 'UPLOAD_MAX_CONCURRENT_PER_USER=4' e2e.env
+          grep -qx 'KEYCLOAK_REALM_CONFIG=dev/realm-export.json' e2e.env
+          grep -qx 'UPLOAD_RL_BURST=6000' e2e.env
+
+          # Test-only override: faster readiness polling, unthrottled init/Keycloak startup, and
+          # pull_policy=never on every locally built service so GHCR images can never be used.
+          cat <<'EOF' > e2e.override.yml
+          services:
+            postgres:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            redis:
+              healthcheck: { interval: 2s, retries: 60 }
+            rabbitmq:
+              healthcheck: { interval: 2s, retries: 60 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            seaweedfs:
+              healthcheck: { interval: 2s, retries: 60 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            seaweedfs-init:
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            seaweedfs-bucket-init:
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            keycloak-db:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            keycloak:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 90 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            keycloak-config-cli:
+              pull_policy: never
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+            frontend:
+              pull_policy: never
+              healthcheck: { interval: 1s, retries: 30 }
+            eureka-server:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_SERVER_RESPONSECACHEUPDATEINTERVALMS: "500"
+                EUREKA_SERVER_USEREADONLYRESPONSECACHE: "false"
+            gateway:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
+                SPRING_CLOUD_LOADBALANCER_CACHE_TTL: "1s"
+            file-service:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              deploy: { resources: { limits: { cpus: "4.0" } } }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
+            orchestrator:
+              pull_policy: never
+              healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
+          EOF
+          $COMPOSE config --quiet
+
+          python3 infra/ci/bake_plan.py --tag ci-local --profile core --profile auth \
+            --output bake.json --pull-file pull-images.txt
+          bash infra/ci/bg_run.sh start pull bash -c 'xargs -P 6 -n 1 docker pull -q < pull-images.txt'
+          bash infra/ci/bg_run.sh start playwright bash -c \
+            'cd frontend && npm ci --ignore-scripts && cp .env.example .env && ./node_modules/.bin/playwright install --with-deps chromium'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          # Local checkout, not bake-action's default Git context: bake.json is generated here.
+          source: .
+          files: bake.json
+          load: true
       - name: Start core and auth
-        run: $COMPOSE up -d --build --wait --wait-timeout 600
+        run: |
+          bash infra/ci/bg_run.sh wait pull
+          $COMPOSE up -d --no-build --pull never --wait --wait-timeout 600
       # Playwright drives the dev server; this covers the web UI container itself: settings
       # rendered at start (Keycloak from KEYCLOAK_PORT) and /api proxied to the gateway.
       - name: Check the frontend container
@@ -81,10 +170,31 @@ jobs:
           curl -fsS http://127.0.0.1:4173/config.js | tee /dev/stderr |
             grep -F '"keycloakUrl": "http://localhost:8180"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/api/analysis)" = 401
-      - run: ./node_modules/.bin/playwright install --with-deps chromium
-        working-directory: frontend
-      - run: ./node_modules/.bin/playwright test --project=chromium
-        working-directory: frontend
+      # Compose health does not cover discovery: the gateway's Eureka cache can trail backend
+      # registration by ~30 s and answer 503 meanwhile. The gateway only checks authentication,
+      # so any other status except 401 proves the route reached the service.
+      - name: Wait until the gateway routes to every backend
+        run: |
+          secret=$(grep -m1 '^LOADTEST_CLIENT_SECRET=' e2e.env | cut -d= -f2-)
+          curl -fsS -o token.json http://localhost:8180/realms/deepfake/protocol/openid-connect/token \
+            -d grant_type=client_credentials -d client_id=deepfake-loadtest \
+            --data-urlencode "client_secret=$secret"
+          token=$(jq -r .access_token token.json)
+          for path in /api/analysis /api/files/routing-probe; do
+            for _ in $(seq 120); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+                "http://127.0.0.1:8080$path")
+              [[ "$code" =~ ^(000|502|503|504)$ ]] || break
+              sleep 1
+            done
+            echo "$path -> $code"
+            [[ ! "$code" =~ ^(000|401|502|503|504)$ ]]
+          done
+      - name: Run Playwright E2E tests
+        run: |
+          bash infra/ci/bg_run.sh wait playwright
+          cd frontend
+          ./node_modules/.bin/playwright test --project=chromium --workers=4
       - if: failure()
         run: $COMPOSE logs --no-color > compose.log
       - if: always()
@@ -106,8 +216,6 @@ jobs:
           fail_on_failure: true
           detailed_summary: true
           include_passed: false
-      - if: always()
-        run: $COMPOSE down -v
 
   e2e-ok:
     name: e2e-ok
@@ -118,6 +226,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
       - env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 infra/ci/check_jobs.py <<< "$NEEDS"

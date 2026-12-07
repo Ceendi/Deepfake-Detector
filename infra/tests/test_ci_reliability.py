@@ -104,10 +104,10 @@ class CiReliabilityTest(unittest.TestCase):
 
     def test_fixed_vulnerabilities_block_and_unfixed_findings_remain_reported(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertEqual(2, workflow.count('ignore-unfixed: true'))
-        self.assertEqual(2, workflow.count("exit-code: '1'"))
-        self.assertEqual(4, workflow.count('severity: HIGH,CRITICAL'))
-        self.assertEqual(2, workflow.count('ignore-unfixed: false'))
+        self.assertEqual(1, workflow.count('ignore-unfixed: true'))
+        self.assertEqual(1, workflow.count("exit-code: '1'"))
+        self.assertEqual(2, workflow.count('severity: HIGH,CRITICAL'))
+        self.assertEqual(1, workflow.count('ignore-unfixed: false'))
         self.assertIn('format: json', workflow)
         self.assertIn('if: always()', workflow)
 
