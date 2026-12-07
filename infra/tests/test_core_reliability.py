@@ -19,8 +19,8 @@ from urllib.parse import quote
 from urllib.request import Request
 
 from test_discovery import (
-    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, resolved_compose,
-    tune_disposable_services,
+    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, fast_prometheus_config,
+    resolved_compose, tune_disposable_services, tune_ephemeral_postgres, tune_fast_discovery,
 )
 
 CORE_GROUP = os.environ.get('CORE_RELIABILITY_GROUP', 'all')
@@ -171,16 +171,25 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
             services,
             local_retag=[(name, cls.project + '-' + name) for name in JAVA_LIMITS if name in services],
         )
+        tune_fast_discovery(services)
+        fast_prometheus_config(services, cls.directory.name)
+        dropped_volumes = (
+            tune_ephemeral_postgres(services, ('postgres',)) if CORE_GROUP == 'scaling' else set()
+        )
+        if 'orchestrator' in services:
+            services['orchestrator']['environment'].update({
+                'AMQP_RECOVERY_DELAY': '1s',
+                'AMQP_MAX_RECOVERY_DELAY': '2s',
+            })
         tune_disposable_services(
             services,
-            lift_cpu=('seaweedfs-init', 'seaweedfs-bucket-init'),
-            healthcheck_interval={
-                'postgres': '2s', 'redis': '2s', 'rabbitmq': '2s', 'seaweedfs': '2s',
-                'prometheus': '2s', 'eureka-server': '2s', 'gateway': '3s',
-                'file-service': '3s', 'orchestrator': '3s',
-            },
+            lift_cpu=(
+                'seaweedfs-init', 'seaweedfs-bucket-init', 'seaweedfs', 'rabbitmq-init',
+                'rabbitmq', 'redis', 'postgres', 'file-service',
+            ),
+            healthcheck_interval={'*': '1s', 'rabbitmq': '2s'},
         )
-        services['file-service']['deploy']['replicas'] = 2
+        services['file-service']['deploy']['replicas'] = 1 if CORE_GROUP == 'main' else 2
         volume_names = (
             ('pgdata', 'seaweeddata', 'seaweedconfig', 'prometheus-data')
             if CORE_GROUP == 'scaling' else (
@@ -190,7 +199,10 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
         )
         config = {
             'name': cls.project, 'services': services,
-            'volumes': {name: {'name': cls.project + '-' + name} for name in volume_names},
+            'volumes': {
+                name: {'name': cls.project + '-' + name}
+                for name in volume_names if name not in dropped_volumes
+            },
             'networks': {'deepfake': {'name': cls.project + '-network'}},
         }
         cls.compose_file.write_text(json.dumps(config))

@@ -77,8 +77,8 @@ def apply_prebuilt_images(services, local_retag=()):
 
 
 def tune_disposable_services(services, *, lift_cpu=(), healthcheck_interval=None,
-                             healthcheck_retries=60):
-    """Shorten healthcheck polling and lift init CPU caps in disposable test stacks only."""
+                             healthcheck_retries=180):
+    """Shorten healthcheck polling and lift CPU caps in disposable test stacks only."""
     for name in lift_cpu:
         service = services.get(name)
         if not service:
@@ -91,11 +91,92 @@ def tune_disposable_services(services, *, lift_cpu=(), healthcheck_interval=None
             hc = service.get('healthcheck')
             if not isinstance(hc, dict) or not hc.get('test'):
                 continue
-            interval = (healthcheck_interval.get(name) if isinstance(healthcheck_interval, dict)
-                        else healthcheck_interval)
+            if isinstance(healthcheck_interval, dict):
+                interval = healthcheck_interval.get(name, healthcheck_interval.get('*'))
+            else:
+                interval = healthcheck_interval
             if interval:
                 hc['interval'] = interval
                 hc['retries'] = max(int(hc.get('retries') or 0), healthcheck_retries)
+
+
+def tune_fast_discovery(services):
+    """Shorten Eureka/LoadBalancer caches via Spring Boot relaxed-binding env vars (test stacks only)."""
+    server = services.get('eureka-server')
+    if server:
+        server.setdefault('environment', {}).update({
+            'EUREKA_SERVER_USEREADONLYRESPONSECACHE': 'false',
+            'EUREKA_SERVER_RESPONSECACHEUPDATEINTERVALMS': '1000',
+            'EUREKA_SERVER_WAITTIMEINMSWHENSYNCEMPTY': '0',
+            'EUREKA_SERVER_EVICTIONINTERVALTIMERINMS': '2000',
+        })
+    for name in ('gateway', 'file-service', 'orchestrator'):
+        service = services.get(name)
+        if not service:
+            continue
+        env = service.setdefault('environment', {})
+        if str(env.get('EUREKA_CLIENT_ENABLED', 'true')).lower() == 'false':
+            continue
+        env.update({
+            'EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS': '2',
+            'EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS': '1',
+            'EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS': '2',
+            'EUREKA_INSTANCE_LEASERENEWALINTERVALINSECONDS': '2',
+            'EUREKA_INSTANCE_LEASEEXPIRATIONDURATIONINSECONDS': '6',
+        })
+    gateway = services.get('gateway')
+    if gateway:
+        gateway.setdefault('environment', {})['SPRING_CLOUD_LOADBALANCER_CACHE_TTL'] = '1s'
+
+
+def tune_ephemeral_postgres(services, names):
+    """Back disposable Postgres instances with tmpfs and fsync=off when persistence is not under test."""
+    dropped = set()
+    for name in names:
+        service = services.get(name)
+        if not service:
+            continue
+        volumes = []
+        for mount in service.get('volumes') or ():
+            if isinstance(mount, dict) and mount.get('target') == '/var/lib/postgresql/data':
+                if mount.get('source'):
+                    dropped.add(mount['source'])
+                continue
+            volumes.append(mount)
+        if volumes:
+            service['volumes'] = volumes
+        else:
+            service.pop('volumes', None)
+        tmpfs = list(service.get('tmpfs') or ())
+        tmpfs.append('/var/lib/postgresql/data:rw,noexec,nosuid,size=256m,uid=70,gid=70,mode=0700')
+        service['tmpfs'] = tmpfs
+        service.setdefault('environment', {})['POSTGRES_INITDB_ARGS'] = '--nosync'
+        service['command'] = [
+            'postgres', '-c', 'fsync=off', '-c', 'synchronous_commit=off',
+            '-c', 'full_page_writes=off',
+        ]
+    return dropped
+
+
+def fast_prometheus_config(services, directory, *, scrape_interval='2s', refresh_interval='2s'):
+    """Write a fast-polling copy of prometheus.yml for disposable stacks without altering the repo file."""
+    source = (ROOT / 'infra/prometheus/prometheus.yml').read_text()
+    for marker in ('scrape_interval: 15s', 'scrape_timeout: 10s', 'refresh_interval: 30s'):
+        if marker not in source:
+            raise AssertionError(f'Expected {marker!r} in infra/prometheus/prometheus.yml')
+    rendered = (
+        source.replace('scrape_interval: 15s', f'scrape_interval: {scrape_interval}')
+        .replace('scrape_timeout: 10s', f'scrape_timeout: {scrape_interval}')
+        .replace('refresh_interval: 30s', f'refresh_interval: {refresh_interval}')
+    )
+    target = Path(directory) / 'prometheus.yml'
+    target.write_text(rendered)
+    target.chmod(0o644)
+    for mount in services['prometheus']['volumes']:
+        if isinstance(mount, dict) and mount.get('target') == '/etc/prometheus/prometheus.yml':
+            mount['source'] = str(target)
+            return target
+    raise AssertionError('prometheus service has no /etc/prometheus/prometheus.yml bind mount')
 
 
 def run_tests_in_parallel(script_path, test_groups):
@@ -199,6 +280,65 @@ class DiscoveryConfigurationTest(unittest.TestCase):
             self.assertEqual(services['eureka-server']['environment']['EUREKA_CSRF_TOKEN'],
                              services[name]['environment']['EUREKA_CSRF_TOKEN'])
 
+    def test_disposable_stack_tuning_helpers(self):
+        config = resolved_compose()
+        services = {name: config['services'][name] for name in (
+            'postgres', 'rabbitmq', 'eureka-server', 'gateway', 'file-service',
+            'orchestrator', 'prometheus',
+        )}
+        for service in services.values():
+            service.pop('profiles', None)
+        tune_disposable_services(
+            services,
+            lift_cpu=('postgres', 'rabbitmq', 'file-service'),
+            healthcheck_interval={'*': '1s', 'rabbitmq': '2s'},
+        )
+        for name in ('postgres', 'rabbitmq', 'file-service'):
+            self.assertNotIn('cpus', services[name]['deploy']['resources']['limits'])
+        self.assertEqual('1s', services['gateway']['healthcheck']['interval'])
+        self.assertEqual('2s', services['rabbitmq']['healthcheck']['interval'])
+        self.assertGreaterEqual(services['gateway']['healthcheck']['retries'], 180)
+
+        services['orchestrator']['environment']['EUREKA_CLIENT_ENABLED'] = 'false'
+        tune_fast_discovery(services)
+        self.assertEqual('false',
+                         services['eureka-server']['environment']['EUREKA_SERVER_USEREADONLYRESPONSECACHE'])
+        self.assertEqual('2',
+                         services['gateway']['environment']['EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS'])
+        self.assertEqual('1s',
+                         services['gateway']['environment']['SPRING_CLOUD_LOADBALANCER_CACHE_TTL'])
+        self.assertNotIn('EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS',
+                         services['orchestrator']['environment'])
+
+        dropped = tune_ephemeral_postgres(services, ('postgres',))
+        self.assertEqual({'pgdata'}, dropped)
+        self.assertFalse(any(v['target'] == '/var/lib/postgresql/data'
+                             for v in services['postgres']['volumes']))
+        self.assertTrue(any(m.startswith('/var/lib/postgresql/data:') and 'uid=70,gid=70,mode=0700' in m
+                            for m in services['postgres']['tmpfs']))
+        self.assertEqual('--nosync', services['postgres']['environment']['POSTGRES_INITDB_ARGS'])
+        self.assertIn('fsync=off', services['postgres']['command'])
+
+        with tempfile.TemporaryDirectory() as directory:
+            fast_prometheus_config(services, directory)
+            rendered = (Path(directory) / 'prometheus.yml').read_text()
+            self.assertIn('scrape_interval: 2s', rendered)
+            self.assertIn('scrape_timeout: 2s', rendered)
+            self.assertIn('refresh_interval: 2s', rendered)
+            self.assertNotIn('refresh_interval: 30s', rendered)
+            prom_mount = next(v for v in services['prometheus']['volumes']
+                              if v['target'] == '/etc/prometheus/prometheus.yml')
+            self.assertEqual(str(Path(directory) / 'prometheus.yml'), prom_mount['source'])
+            # Validate the generated disposable Compose model with Docker Compose.
+            compose_file = Path(directory) / 'compose.json'
+            compose_file.write_text(json.dumps({
+                'name': 'tuning-helper-check',
+                'services': {'postgres': services['postgres'], 'prometheus': services['prometheus']},
+                'volumes': {'prometheus-data': {'name': 'tuning-helper-prom'}},
+                'networks': {'deepfake': {'name': 'tuning-helper-net'}},
+            }))
+            command('docker', 'compose', '-f', str(compose_file), 'config', '--quiet')
+
 
 class DiscoveryIntegrationTest(unittest.TestCase):
     def compose(self, *args):
@@ -291,10 +431,15 @@ class DiscoveryIntegrationTest(unittest.TestCase):
             local_retag=[(n, self.project + '-' + n)
                          for n in ('eureka-server', 'gateway', 'file-service', 'orchestrator')],
         )
+        tune_fast_discovery(services)
+        dropped_volumes = tune_ephemeral_postgres(services, ('postgres', 'keycloak-db'))
         tune_disposable_services(
             services,
-            lift_cpu=('seaweedfs-init', 'seaweedfs-bucket-init', 'keycloak', 'postgres', 'keycloak-db'),
-            healthcheck_interval='2s',
+            lift_cpu=(
+                'seaweedfs-init', 'seaweedfs-bucket-init', 'seaweedfs', 'rabbitmq-init',
+                'rabbitmq', 'redis', 'file-service', 'keycloak', 'postgres', 'keycloak-db',
+            ),
+            healthcheck_interval={'*': '1s', 'rabbitmq': '2s'},
         )
         self.probe_image = services['seaweedfs-init']['image']
         self.outside_network = project + '-outside'
@@ -311,10 +456,12 @@ class DiscoveryIntegrationTest(unittest.TestCase):
         }
         config = {
             'name': project, 'services': services,
-            'volumes': {name: {'name': project + '-' + name} for name in (
-                'pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata',
-                'seaweedconfig', 'keycloak-pgdata',
-            )},
+            'volumes': {
+                name: {'name': project + '-' + name}
+                for name in ('pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata',
+                             'seaweedconfig', 'keycloak-pgdata')
+                if name not in dropped_volumes
+            },
             'networks': {'deepfake': {'name': project + '-network'},
                          'outside': {'name': self.outside_network}},
         }

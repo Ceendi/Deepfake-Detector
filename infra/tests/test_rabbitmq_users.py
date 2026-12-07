@@ -65,7 +65,11 @@ class RabbitMqUsersTest(unittest.TestCase):
             'RABBITMQ_ORCHESTRATOR_PASSWORD': self.passwords['orchestrator'],
             'RABBITMQ_DETECTOR_PASSWORD': self.passwords['detector'],
         })
-        tune_disposable_services(services, healthcheck_interval='2s')
+        tune_disposable_services(
+            services,
+            lift_cpu=('rabbitmq', 'rabbitmq-init'),
+            healthcheck_interval='2s',
+        )
         self.config = {
             'name': self.project, 'services': services,
             'volumes': {'rabbitmqdata': {'name': self.project + '-rabbitmqdata'}},
