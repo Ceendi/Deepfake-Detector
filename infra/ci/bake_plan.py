@@ -114,6 +114,8 @@ def main(argv=None):
     parser.add_argument('--tag', default='ci-local', help='Local-only image tag (must start with ci-local)')
     parser.add_argument('--output', type=Path, help='Path to write Buildx Bake JSON')
     parser.add_argument('--pull-file', type=Path, help='Path to write third-party image list')
+    parser.add_argument('--built-images-file', type=Path,
+                        help='Path to write built local image references (or "-" for stdout)')
     parser.add_argument('--extra-pull', action='append', default=[],
                         help='Extra image to include in pull-file (or "keycloak-base")')
     parser.add_argument('--cache-to', action='store_true', help='Also export type=gha,mode=max cache')
@@ -133,6 +135,15 @@ def main(argv=None):
         args.output.write_text(json.dumps(bake, indent=2) + '\n', encoding='utf-8')
     if args.pull_file:
         args.pull_file.write_text('\n'.join(pulls) + ('\n' if pulls else ''), encoding='utf-8')
+    if args.built_images_file:
+        images = [image for target in bake['target'].values() for image in target['tags']]
+        if not images:
+            raise ValueError('No locally built images matched the requested services/profiles')
+        text = '\n'.join(images) + '\n'
+        if str(args.built_images_file) == '-':
+            sys.stdout.write(text)
+        else:
+            args.built_images_file.write_text(text, encoding='utf-8')
     return 0
 
 

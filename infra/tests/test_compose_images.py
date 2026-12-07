@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -152,6 +153,7 @@ class ComposeImagesTest(unittest.TestCase):
         e2e = (ROOT / '.github/workflows/e2e.yml').read_text()
         self.assertIn('infra/ci/bake_plan.py --tag ci-local', e2e)
         self.assertIn('docker/bake-action@', e2e)
+        self.assertIn('source: .', e2e)
         self.assertIn('load: true', e2e)
         self.assertIn('DEEPFAKE_IMAGE_TAG=ci-local', e2e)
         self.assertIn('$COMPOSE up -d --no-build --pull never --wait', e2e)
@@ -163,13 +165,34 @@ class ComposeImagesTest(unittest.TestCase):
         smoke = (ROOT / '.github/workflows/infra-smoke.yml').read_text()
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)',
                                smoke.split('\njobs:\n', 1)[1]))
+        self.assertIn('images', jobs)
+        images_job = jobs['images']
+        self.assertIn('infra/ci/bake_plan.py --tag ci-local', images_job)
+        self.assertIn('docker/bake-action@', images_job)
+        self.assertIn('source: .', images_job)
+        self.assertIn('load: true', images_job)
+        self.assertIn('docker save', images_job)
+        self.assertIn('actions/upload-artifact@', images_job)
+        self.assertIn('compression-level: 0', images_job)
+        self.assertIn('overwrite: true', images_job)
+        uploaded = set(re.findall(r'(?m)^\s*name: (infra-images-[\w-]+)$', images_job))
+        self.assertTrue(uploaded)
+
+        consumers = 0
         for name, block in jobs.items():
             if 'DEEPFAKE_PREBUILT_TAG:' in block:
+                consumers += 1
                 with self.subTest(job=name):
                     self.assertIn('DEEPFAKE_PREBUILT_TAG: ci-local', block)
-                    self.assertIn('infra/ci/bake_plan.py --tag ci-local', block)
-                    self.assertIn('docker/bake-action@', block)
-                    self.assertIn('load: true', block)
+                    self.assertIn('needs: [changes, images]', block)
+                    self.assertIn("needs.images.result == 'success'", block)
+                    self.assertIn('actions/download-artifact@', block)
+                    self.assertIn('docker load', block)
+                    self.assertNotIn('docker/bake-action@', block)
+                    downloaded = re.findall(r'(?m)^\s*name: (infra-images-[\w-]+)$', block)
+                    self.assertEqual(1, len(downloaded))
+                    self.assertIn(downloaded[0], uploaded)
+        self.assertGreaterEqual(consumers, 6)
 
     def test_bake_plan_matches_compose_and_published_build_scopes(self):
         builds = published_builds()
@@ -192,6 +215,18 @@ class ComposeImagesTest(unittest.TestCase):
         for bad_tag in ('latest', 'sha-0123abc', '', 'main'):
             with self.subTest(bad_tag=bad_tag), self.assertRaises(ValueError):
                 BAKE_PLAN.validate_local_tag(bad_tag)
+        with tempfile.TemporaryDirectory() as directory:
+            built_file = Path(directory) / 'built.txt'
+            self.assertEqual(0, BAKE_PLAN.main([
+                '--tag', 'ci-local', '--built-images-file', str(built_file),
+                'keycloak', 'keycloak-db', 'keycloak-config-cli',
+            ]))
+            self.assertEqual(
+                [REGISTRY + name + ':ci-local' for name in ('keycloak', 'postgres', 'keycloak-config-cli')],
+                built_file.read_text(encoding='utf-8').splitlines(),
+            )
+            with self.assertRaises(ValueError):
+                BAKE_PLAN.main(['--tag', 'ci-local', '--built-images-file', str(built_file), 'redis'])
 
     def test_real_model_e2e_runs_only_published_images(self):
         # The opposite rule on purpose: it checks what a plain `docker compose up` deploys.
