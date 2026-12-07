@@ -82,10 +82,11 @@ jobs:
           - service: gateway
           - service: eureka-server
           - service: file-service
-          - {service: orchestrator, shard: 1, shards: 4}
-          - {service: orchestrator, shard: 2, shards: 4}
-          - {service: orchestrator, shard: 3, shards: 4}
-          - {service: orchestrator, shard: 4, shards: 4}
+          - {service: orchestrator, shard: 1, shards: 5}
+          - {service: orchestrator, shard: 2, shards: 5}
+          - {service: orchestrator, shard: 3, shards: 5}
+          - {service: orchestrator, shard: 4, shards: 5}
+          - {service: orchestrator, shard: 5, shards: 5}
     env:
       FULL: ${{ contains(fromJSON(needs.changes.outputs.java || '["gateway","eureka-server","orchestrator","file-service"]'), matrix.service) }}
       SHARD: ${{ matrix.shard }}
@@ -508,7 +509,9 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
+          # setup-java already provides a JDK >= 21; downloading Sonar's own JRE took ~20 s.
           args: >
+            -Dsonar.scanner.skipJreProvisioning=true
             -Dsonar.java.libraries=/home/runner/.m2/repository/**/*.jar
             -Dsonar.java.test.libraries=/home/runner/.m2/repository/**/*.jar
             -Dsonar.qualitygate.wait=true
