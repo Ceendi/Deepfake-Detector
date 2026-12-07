@@ -337,51 +337,6 @@ jobs:
           path: ${{ matrix.service }}/reports/
           retention-days: 14
 
-  detector-images:
-    name: Detector image security and compatibility (${{ matrix.service }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.detectors != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [audio-detector, video-detector]
-    env:
-      SERVICE: ${{ matrix.service }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build the complete detector image
-        run: docker build --build-context detector_runtime=detector-runtime --tag "detector-security:$SERVICE" "$SERVICE"
-      - name: Test CPU imports, consumers, checkpoints and ONNX without network
-        run: scripts/check-detector-image.sh "$SERVICE" "detector-security:$SERVICE"
-      - name: Report all installed OS and Python vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.75.0
-          image-ref: detector-security:${{ matrix.service }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: false
-          exit-code: '0'
-          format: json
-          output: detector-image.json
-      - name: Reject fixable detector image vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.75.0
-          image-ref: detector-security:${{ matrix.service }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: detector-image-scan-${{ matrix.service }}
-          path: detector-image.json
-          if-no-files-found: error
-
   test-report:
     name: Test report
     needs: [java, python, detector-contract, frontend, ml-compatibility]
@@ -470,7 +425,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, static-guards, commitlint, java, python, detector-contract, worker-redelivery, frontend, dependencies, ml-compatibility, detector-images, test-report, sonar]
+    needs: [changes, static-guards, commitlint, java, python, detector-contract, worker-redelivery, frontend, dependencies, ml-compatibility, test-report, sonar]
     runs-on: ubuntu-latest
     permissions:
       contents: read

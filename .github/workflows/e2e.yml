@@ -117,16 +117,32 @@ jobs:
             eureka-server:
               pull_policy: never
               healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_SERVER_RESPONSECACHEUPDATEINTERVALMS: "500"
+                EUREKA_SERVER_USEREADONLYRESPONSECACHE: "false"
             gateway:
               pull_policy: never
               healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
+                SPRING_CLOUD_LOADBALANCER_CACHE_TTL: "1s"
             file-service:
               pull_policy: never
               healthcheck: { interval: 2s, retries: 60 }
               deploy: { resources: { limits: { cpus: "4.0" } } }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
             orchestrator:
               pull_policy: never
               healthcheck: { interval: 2s, retries: 60 }
+              environment:
+                EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INITIALINSTANCEINFOREPLICATIONINTERVALSECONDS: "1"
+                EUREKA_CLIENT_INSTANCEINFOREPLICATIONINTERVALSECONDS: "2"
           EOF
           $COMPOSE config --quiet
 

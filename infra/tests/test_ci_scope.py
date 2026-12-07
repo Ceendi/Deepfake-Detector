@@ -83,7 +83,7 @@ class CiScopeTest(unittest.TestCase):
         changes = workflow[workflow.index('\n  changes:'):workflow.index('\n  java:')]
         self.assertIn('python3 infra/ci/ci_scope.py', changes)
         self.assertIn('continue-on-error: true', changes)
-        for job in ('frontend', 'detector-contract', 'ml-compatibility', 'detector-images',
+        for job in ('frontend', 'detector-contract', 'ml-compatibility',
                     'worker-redelivery'):
             with self.subTest(job=job):
                 block = workflow[workflow.index(f'\n  {job}:'):]
