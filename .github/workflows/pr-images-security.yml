@@ -250,7 +250,7 @@ jobs:
           key: trivy-vuln-db-v0.75.0-${{ needs.changes.outputs.trivy_day || 'fallback' }}
           restore-keys: trivy-vuln-db-v0.75.0-
 
-      - name: Pull and scan upstream images in parallel
+      - name: Scan upstream images from their registries in parallel
         run: |
           python3 infra/ci/scan_images.py upstream --cache-dir /tmp/trivy-cache \
             --out-dir trivy-out --workers 4

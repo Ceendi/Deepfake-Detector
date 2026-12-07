@@ -95,16 +95,6 @@ def warm_trivy_dbs(cache_dir, *, need_java_db):
         )
 
 
-def _pull_images(entries, *, workers=6):
-    def pull_one(image):
-        subprocess.run(['docker', 'pull', '-q', image], check=True)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(pull_one, entry['image']) for entry in entries]
-        for future in futures:
-            future.result()
-
-
 def _scan_one(entry, *, cache_dir, out_dir, local_only, skip_java_db_update,
               accepted_risks, fail_on_fixed_high):
     json_dir = Path(out_dir) / 'json'
@@ -135,8 +125,9 @@ def _scan_one(entry, *, cache_dir, out_dir, local_only, skip_java_db_update,
         ]
         if skip_java_db_update:
             scan_cmd.append('--skip-java-db-update')
-        if local_only:
-            scan_cmd.extend(['--image-src', 'docker'])
+        # Built images exist only in the local daemon; upstream images are read straight from
+        # their registry, because `docker save` from the containerd image store can omit blobs.
+        scan_cmd.extend(['--image-src', 'docker' if local_only else 'remote'])
         scan_cmd.append(entry['image'])
         subprocess.run(scan_cmd, check=True)
 
@@ -242,19 +233,13 @@ def main(argv=None):
             fail_on_fixed_high=args.fail_on_fixed_high,
         )
 
-    # Pull upstream images and warm the Trivy vuln DB in parallel before scanning locally.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        pull_future = pool.submit(_pull_images, upstream, workers=6)
-        db_future = pool.submit(warm_trivy_dbs, args.cache_dir, need_java_db=False)
-        pull_future.result()
-        db_future.result()
-
+    warm_trivy_dbs(args.cache_dir, need_java_db=False)
     return run_scans(
         upstream,
         cache_dir=args.cache_dir,
         out_dir=args.out_dir,
         workers=args.workers,
-        local_only=True,
+        local_only=False,
         need_java_db=False,
         accepted_risks=args.accepted_risks,
         fail_on_fixed_high=args.fail_on_fixed_high,
