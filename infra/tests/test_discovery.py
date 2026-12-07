@@ -7,6 +7,7 @@ No ML checkpoints or developer .env files are used. All resources are disposable
 import base64
 import ipaddress
 import json
+import os
 import re
 import secrets
 import socket
@@ -16,19 +17,115 @@ import tempfile
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
+LOCAL_PREBUILT_TAG_RE = re.compile(r'^ci-local(?:-[a-z0-9._-]+)?$')
 
 
 def keycloak_base_image():
     return re.findall(r'(?m)^FROM (\S+)', (ROOT / 'infra/keycloak/Dockerfile').read_text())[-1]
 
 
-HTTP =build_opener(ProxyHandler({}))
+def prebuilt_tag():
+    tag = os.environ.get('DEEPFAKE_PREBUILT_TAG', '').strip()
+    if not tag:
+        return None
+    if not LOCAL_PREBUILT_TAG_RE.match(tag):
+        raise ValueError(
+            f'DEEPFAKE_PREBUILT_TAG must be a local-only ci-local* tag, got {tag!r}',
+        )
+    return tag
+
+
+def apply_prebuilt_images(services, local_retag=()):
+    """Use locally prebuilt ci-local* images when CI built them, else keep --build.
+
+    Rejects published tags and enforces pull_policy=never on every built service so
+    source-build tests can never silently fall back to GHCR.
+    """
+    tag = prebuilt_tag()
+    if not tag:
+        for name, target in local_retag:
+            if name in services:
+                services[name]['image'] = target
+        return ['--build']
+    checked = set()
+    for name, service in services.items():
+        if 'build' not in service:
+            continue
+        repo = service['image'].rsplit(':', 1)[0]
+        image = f'{repo}:{tag}'
+        if image not in checked:
+            result = subprocess.run(
+                ['docker', 'image', 'inspect', image],
+                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            if result.returncode:
+                raise RuntimeError(
+                    f'Prebuilt image {image} for service {name} is missing locally: {result.stderr.strip()}',
+                )
+            checked.add(image)
+        service['image'] = image
+        service['pull_policy'] = 'never'
+        service.pop('build', None)
+    return ['--no-build']
+
+
+def tune_disposable_services(services, *, lift_cpu=(), healthcheck_interval=None,
+                             healthcheck_retries=60):
+    """Shorten healthcheck polling and lift init CPU caps in disposable test stacks only."""
+    for name in lift_cpu:
+        service = services.get(name)
+        if not service:
+            continue
+        limits = service.get('deploy', {}).get('resources', {}).get('limits')
+        if isinstance(limits, dict):
+            limits.pop('cpus', None)
+    if healthcheck_interval is not None:
+        for name, service in services.items():
+            hc = service.get('healthcheck')
+            if not isinstance(hc, dict) or not hc.get('test'):
+                continue
+            interval = (healthcheck_interval.get(name) if isinstance(healthcheck_interval, dict)
+                        else healthcheck_interval)
+            if interval:
+                hc['interval'] = interval
+                hc['retries'] = max(int(hc.get('retries') or 0), healthcheck_retries)
+
+
+def run_tests_in_parallel(script_path, test_groups):
+    """Run independent unittest groups concurrently in isolated subprocesses."""
+    total = len(test_groups)
+
+    def _run_one(index, names):
+        env = {**os.environ, 'TEST_PORT_SHARD': f'{index}/{total}'}
+        return subprocess.run(
+            [sys.executable, str(script_path), *names],
+            cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            check=False,
+        )
+
+    with ThreadPoolExecutor(max_workers=total) as pool:
+        futures = [(names, pool.submit(_run_one, index, names))
+                   for index, names in enumerate(test_groups)]
+        failed = False
+        for names, future in futures:
+            result = future.result()
+            header = ' '.join(names)
+            print(f'=== [{header}] exit={result.returncode} ===', flush=True)
+            if result.stdout:
+                print(result.stdout, end='' if result.stdout.endswith('\n') else '\n', flush=True)
+            if result.returncode:
+                failed = True
+        return 1 if failed else 0
+
+
+HTTP = build_opener(ProxyHandler({}))
 
 
 def command(*args):
@@ -61,12 +158,14 @@ def available_test_ports(count):
         first, last = map(int, command(
             'sysctl', '-n', 'net.inet.ip.portrange.first', 'net.inet.ip.portrange.last',
         ).split())
+    shard = os.environ.get('TEST_PORT_SHARD', '').strip()
+    shard_index, shard_total = (map(int, shard.split('/', 1)) if shard else (0, 1))
     reservations = []
     ports = []
     try:
-        for _ in range(1000):
+        for _ in range(1000 * shard_total):
             port = 10000 + secrets.randbelow(55536)
-            if first <= port <= last:
+            if first <= port <= last or port % shard_total != shard_index:
                 continue
             reservation = socket.socket()
             try:
@@ -120,7 +219,7 @@ class DiscoveryIntegrationTest(unittest.TestCase):
                 last_error = error
                 if isinstance(error, HTTPError):
                     error.close()
-                time.sleep(2)
+                time.sleep(0.5)
         self.fail(f'Discovery did not satisfy the check: {last_error}')
 
     def setUp(self):
@@ -154,8 +253,6 @@ class DiscoveryIntegrationTest(unittest.TestCase):
             else:
                 # Infrastructure clients use Compose DNS; no host ports are needed.
                 service.pop('ports', None)
-            if name in ('eureka-server', 'gateway', 'file-service', 'orchestrator'):
-                service['image'] = self.project + '-' + name
             if name in ('gateway', 'file-service', 'orchestrator'):
                 service['environment'].update({
                     'JWT_ISSUER_URI': issuer,
@@ -189,6 +286,16 @@ class DiscoveryIntegrationTest(unittest.TestCase):
         services['keycloak']['image'] = keycloak_base_image()
         services['keycloak']['command'] = ['start-dev', '--import-realm']
         services['keycloak']['environment']['KC_HOSTNAME'] = 'http://keycloak:8080'
+        build_args = apply_prebuilt_images(
+            services,
+            local_retag=[(n, self.project + '-' + n)
+                         for n in ('eureka-server', 'gateway', 'file-service', 'orchestrator')],
+        )
+        tune_disposable_services(
+            services,
+            lift_cpu=('seaweedfs-init', 'seaweedfs-bucket-init', 'keycloak', 'postgres', 'keycloak-db'),
+            healthcheck_interval='2s',
+        )
         self.probe_image = services['seaweedfs-init']['image']
         self.outside_network = project + '-outside'
         # Select a real host interface without sending traffic. Docker Desktop's
@@ -213,11 +320,11 @@ class DiscoveryIntegrationTest(unittest.TestCase):
         }
         self.compose_file.write_text(json.dumps(config))
         # Cleanup addresses only the generated project and its generated volumes/network.
-        self.addCleanup(self.compose, 'down', '--volumes', '--remove-orphans')
+        self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         self.addCleanup(self.failure_logs)
         print(f'Starting isolated Compose project {project}', flush=True)
         try:
-            self.compose('up', '-d', '--build', '--wait', '--wait-timeout', '300')
+            self.compose('up', '-d', *build_args, '--wait', '--wait-timeout', '300')
         except subprocess.CalledProcessError as error:
             print(self.compose('logs', '--tail', '60'), flush=True)
             self.fail(f'Isolated Compose startup failed:\n{error.output}')

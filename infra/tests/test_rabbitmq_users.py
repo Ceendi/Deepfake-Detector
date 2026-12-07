@@ -8,6 +8,7 @@ import base64
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -16,7 +17,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from test_discovery import HTTP, ROOT, available_test_ports, resolved_compose
+from test_discovery import (
+    HTTP, ROOT, available_test_ports, resolved_compose, run_tests_in_parallel,
+    tune_disposable_services,
+)
 
 QUEUES = ("analysis.video", "analysis.audio", "analysis.results", "analysis.progress",
           "analysis.video.dlq", "analysis.audio.dlq", "analysis.results.dlq",
@@ -61,13 +65,14 @@ class RabbitMqUsersTest(unittest.TestCase):
             'RABBITMQ_ORCHESTRATOR_PASSWORD': self.passwords['orchestrator'],
             'RABBITMQ_DETECTOR_PASSWORD': self.passwords['detector'],
         })
+        tune_disposable_services(services, healthcheck_interval='2s')
         self.config = {
             'name': self.project, 'services': services,
             'volumes': {'rabbitmqdata': {'name': self.project + '-rabbitmqdata'}},
             'networks': {'deepfake': {'name': self.project + '-network'}},
         }
         self.write_config()
-        self.addCleanup(self.compose, 'down', '--volumes', '--remove-orphans', check=False)
+        self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans', check=False)
         # Start like an existing deployment: broker with data, before any provisioning.
         self.compose('up', '-d', '--wait', '--wait-timeout', '180', 'rabbitmq')
         self.url = 'http://' + self.compose('port', 'rabbitmq', '15672').stdout.strip()
@@ -216,4 +221,7 @@ class RabbitMqUsersTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 1:
+        names = unittest.defaultTestLoader.getTestCaseNames(RabbitMqUsersTest)
+        sys.exit(run_tests_in_parallel(__file__, [[f'RabbitMqUsersTest.{n}'] for n in names]))
     unittest.main(verbosity=2)

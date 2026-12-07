@@ -12,6 +12,7 @@ import http.client
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,7 +20,7 @@ import uuid
 from urllib.parse import quote
 from xml.etree import ElementTree
 
-ROOT = Path(__file__).resolve().parents[2]
+from test_discovery import ROOT, run_tests_in_parallel, tune_disposable_services
 GRPCURL_IMAGE = ("fullstorydev/grpcurl:v1.9.3@sha256:"
                  "085e183ca334eb4e81ca81ee12cbb2b2737505d1d77f5e33dabc5d066593d998")
 # Everything but S3 (8333) and its JWT-protected gRPC port (18333) must stay loopback-only.
@@ -126,6 +127,11 @@ class S3ConfigurationTest(unittest.TestCase):
         services["seaweedfs-bucket-init"]["environment"] = {
             name: value for name, value in self.values.items() if name.startswith("S3_ADMIN_")
         }
+        tune_disposable_services(
+            services,
+            lift_cpu=("seaweedfs-init", "seaweedfs-bucket-init", "renderer-tests", "network-probe"),
+            healthcheck_interval="1s",
+        )
         self.config = {
             "name": self.project, "services": services,
             "volumes": {name: {"name": self.project + "-" + name}
@@ -134,7 +140,7 @@ class S3ConfigurationTest(unittest.TestCase):
         }
         self.write_config()
         # This explicit project name also applies to cleanup after setup errors.
-        self.addCleanup(self.compose, "down", "--volumes", "--remove-orphans")
+        self.addCleanup(self.compose, "down", "-t", "1", "--volumes", "--remove-orphans")
         self.compose("config", "--quiet")
 
     def signed(self, identity, method, path, body=b"", query="", secret=None, key=None):
@@ -187,7 +193,7 @@ class S3ConfigurationTest(unittest.TestCase):
                     self.assertEqual([], ElementTree.fromstring(body).findall("{*}Contents"),
                                      "bucket bootstrap left readiness objects behind")
                 return
-            time.sleep(1)
+            time.sleep(0.5)
         self.fail("bucket-init did not complete in the isolated project")
 
     def assert_permissions(self):
@@ -306,7 +312,7 @@ class S3ConfigurationTest(unittest.TestCase):
                 pass
             if time.monotonic() >= deadline:
                 self.fail("previous S3 configuration was unusable after failed init and restart")
-            time.sleep(1)
+            time.sleep(0.5)
         self.compose("run", "--rm", "--no-deps", "seaweedfs-bucket-init")
         self.assert_permissions()
         # Inspect only the public filesystem mode, never the credential file.
@@ -315,4 +321,7 @@ class S3ConfigurationTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        names = unittest.defaultTestLoader.getTestCaseNames(S3ConfigurationTest)
+        sys.exit(run_tests_in_parallel(__file__, [[f"S3ConfigurationTest.{n}"] for n in names]))
     unittest.main(verbosity=2)

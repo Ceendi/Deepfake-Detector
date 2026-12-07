@@ -6,6 +6,7 @@ Run from any directory with Python 3.9+ and Docker Compose:
 
 import json
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -14,7 +15,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-ROOT = Path(__file__).resolve().parents[2]
+from test_discovery import ROOT, run_tests_in_parallel
 
 
 class TempoIntegrationTest(unittest.TestCase):
@@ -42,7 +43,7 @@ class TempoIntegrationTest(unittest.TestCase):
                 return check()
             except (URLError, AssertionError, OSError) as error:
                 last_error = error
-                time.sleep(1)
+                time.sleep(0.3)
         self.fail(f"Tempo did not satisfy the check: {last_error}")
 
     def setUp(self):
@@ -70,7 +71,7 @@ class TempoIntegrationTest(unittest.TestCase):
             "networks": {"deepfake": {"name": project + "-network"}},
         }
         self.compose_file.write_text(json.dumps(config))
-        self.addCleanup(self.compose, "down", "--volumes", "--remove-orphans")
+        self.addCleanup(self.compose, "down", "-t", "1", "--volumes", "--remove-orphans")
         self.addCleanup(self.print_failure_logs)
         self.compose("up", "-d")
         self.http_port = self.compose("port", "tempo", "3200").strip().rsplit(":", 1)[1]
@@ -200,4 +201,7 @@ storage:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        names = unittest.defaultTestLoader.getTestCaseNames(TempoIntegrationTest)
+        sys.exit(run_tests_in_parallel(__file__, [[f"TempoIntegrationTest.{n}"] for n in names]))
     unittest.main(verbosity=2)

@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
-ROOT = Path(__file__).resolve().parents[2]
+from test_discovery import ROOT, apply_prebuilt_images, tune_disposable_services
 
 
 class LocalBrowserCookiePolicy(http.cookiejar.DefaultCookiePolicy):
@@ -60,7 +60,7 @@ class KeycloakSecurityTest(unittest.TestCase):
                 last_error = error
                 if isinstance(error, HTTPError):
                     error.close()
-                time.sleep(2)
+                time.sleep(0.5)
         self.fail(f'Identity provider did not satisfy the check: {last_error}')
 
     def token(self, realm, fields):
@@ -119,16 +119,22 @@ class KeycloakSecurityTest(unittest.TestCase):
             'ports': [{'target': 8025, 'published': '0', 'host_ip': '127.0.0.1'}],
             'networks': ['deepfake'],
         }
+        build_args = apply_prebuilt_images(services)
+        tune_disposable_services(
+            services,
+            lift_cpu=('keycloak', 'keycloak-config-cli', 'keycloak-db'),
+            healthcheck_interval='2s',
+        )
         config = {
             'name': project, 'services': services,
             'volumes': {'keycloak-pgdata': {'name': project + '-database'}},
             'networks': {'deepfake': {'name': project + '-network'}},
         }
         self.compose_file.write_text(json.dumps(config))
-        self.addCleanup(self.compose, 'down', '--volumes', '--remove-orphans')
+        self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         self.addCleanup(self.failure_logs)
-        # Build from this checkout; a plain `up` would pull the published images instead.
-        self.compose('up', '-d', '--build')
+        # Build from this checkout (or use CI's locally built ci-local* image with pull_policy=never).
+        self.compose('up', '-d', *build_args)
         self.admin = self.eventually(lambda: self.token('master', {
             'grant_type': 'password', 'client_id': 'admin-cli',
             'username': 'admin', 'password': 'changeme_dev',
