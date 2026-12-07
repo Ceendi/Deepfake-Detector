@@ -51,9 +51,13 @@ class TestShardsTest(unittest.TestCase):
 
     def test_worker_redelivery_halves_are_complementary(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('select: not audio}', workflow)
-        self.assertIn('select: audio}', workflow)
-        self.assertIn('run.sh -k "$SELECT"', workflow)
+        job = workflow[workflow.index('\n  detector-processes:'):workflow.index('\n  frontend:')]
+        self.assertIn("for part in video audio; do\n"
+                      "            [[ \"$part\" == video ]] && select='not audio' || select=audio", job)
+        self.assertIn('run.sh -k "$select"', job)
+        # Both halves must be awaited, or a failing half would pass silently.
+        self.assertIn('for part in video audio; do\n'
+                      '            until [[ -s "worker-logs/$part.status" ]]', job)
 
 
 if __name__ == '__main__':
