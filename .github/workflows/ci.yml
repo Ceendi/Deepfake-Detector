@@ -344,7 +344,7 @@ jobs:
         run: |
           grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g'
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y build-essential libgl1 libglib2.0-0 libxcb1 ffmpeg
+          sudo apt-get $APT_OPTS install -y --no-install-recommends build-essential libgl1 libglib2.0-0 libxcb1 ffmpeg
       - name: Install the frozen CPU dependency graph
         # training/tests needs the audio "training" extra; video-detector has no extras.
         run: uv sync --frozen --all-extras

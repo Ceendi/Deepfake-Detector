@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Surefire's default includes; abstract helpers and probes stay out of the list.
 TEST_NAME = re.compile(r'^(Test\w*|\w*Test|\w*Tests|\w*TestCase)\.java$')
 DEFAULT_SECONDS = 3
+FORKS = 2  # forkCount in the service's pom.xml
 
 
 def test_classes(service):
@@ -27,13 +28,18 @@ def shards(service, count):
     timings_file = ROOT / 'infra/ci' / f'{service}-test-seconds.json'
     timings = json.loads(timings_file.read_text()) if timings_file.exists() else {}
     weight = {path: timings.get(Path(path).stem, DEFAULT_SECONDS) for path in test_classes(service)}
-    buckets = [[0, []] for _ in range(count)]
-    # Longest first into the least loaded shard keeps the slowest shard close to the average.
+    buckets = [[] for _ in range(count)]
+
+    # Surefire starts classes in file order, not by duration, so the longest class of a shard
+    # may start only after the other forks drained the rest: (sum - longest) / FORKS + longest.
+    def worst_case(paths):
+        times = [weight[p] for p in paths]
+        return (sum(times) - max(times, default=0)) / FORKS + max(times, default=0)
+
+    # Longest first, each into the shard whose worst case grows the least.
     for path in sorted(weight, key=lambda p: (-weight[p], p)):
-        bucket = min(buckets, key=lambda b: b[0])
-        bucket[0] += weight[path]
-        bucket[1].append(path)
-    return [sorted(paths) for _, paths in buckets]
+        min(buckets, key=lambda b: (worst_case(b + [path]), len(b))).append(path)
+    return [sorted(paths) for paths in buckets]
 
 
 def main(argv):
