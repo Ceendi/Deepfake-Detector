@@ -291,9 +291,9 @@ jobs:
       - name: Trivy config scan (JSON, table and SARIF)
         run: |
           trivy config --format json --output trivy-config.json \
-            --severity HIGH,CRITICAL --exit-code 0 --skip-version-check .
-          trivy convert --format table --skip-version-check trivy-config.json
-          trivy convert --format sarif --skip-version-check --output trivy-config.sarif trivy-config.json
+            --severity HIGH,CRITICAL --exit-code 0 .
+          trivy convert --format table trivy-config.json
+          trivy convert --format sarif --output trivy-config.sarif trivy-config.json
 
       - name: Upload config SARIF to Code Scanning
         if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('trivy-config.sarif') != '' }}

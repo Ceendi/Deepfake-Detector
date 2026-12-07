@@ -84,13 +84,13 @@ def warm_trivy_dbs(cache_dir, *, need_java_db):
     cache_path.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         ['trivy', 'image', '--download-db-only',
-         '--cache-dir', str(cache_path), '--skip-version-check'],
+         '--cache-dir', str(cache_path)],
         check=True,
     )
     if need_java_db:
         subprocess.run(
             ['trivy', 'image', '--download-java-db-only',
-             '--cache-dir', str(cache_path), '--skip-version-check'],
+             '--cache-dir', str(cache_path)],
             check=True,
         )
 
@@ -126,7 +126,6 @@ def _scan_one(entry, *, cache_dir, out_dir, local_only, skip_java_db_update,
             'trivy', 'image',
             '--cache-dir', str(worker_cache),
             '--skip-db-update',
-            '--skip-version-check',
             '--scanners', 'vuln',
             '--pkg-types', 'os,library',
             '--severity', 'HIGH,CRITICAL',
@@ -142,7 +141,7 @@ def _scan_one(entry, *, cache_dir, out_dir, local_only, skip_java_db_update,
         subprocess.run(scan_cmd, check=True)
 
         subprocess.run(
-            ['trivy', 'convert', '--format', 'sarif', '--skip-version-check',
+            ['trivy', 'convert', '--format', 'sarif',
              '--output', str(sarif_path), str(json_path)],
             check=True,
         )
