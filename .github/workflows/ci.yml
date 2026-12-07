@@ -102,12 +102,28 @@ jobs:
       # Each service is its own Maven project (own mvnw, no root reactor) -> cd + ./mvnw. The
       # *ApplicationTests smoke tests are Testcontainers-backed (need the runner's Docker, like the
       # other ITs). rerunFailingTestsCount tolerates the odd Testcontainers connection flake.
+      - name: Select this shard's test classes
+        id: select
+        if: env.FULL == 'true' && matrix.shard
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          tests=$(python3 infra/ci/test_shards.py "$SERVICE" "$SHARD" "$SHARDS")
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+          # Only classes that spawn the detector worker fixtures need the Python runtime.
+          python=false
+          for path in ${tests//,/ }; do
+            if grep -qE 'DETECTOR_TEST_PYTHON|ProcessBuilder|python3' "$SERVICE/src/test/java/$path"; then
+              python=true
+            fi
+          done
+          echo "python=$python" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: matrix.service == 'orchestrator' && env.FULL == 'true'
+        if: matrix.service == 'orchestrator' && env.FULL == 'true' && steps.select.outputs.python != 'false'
         with:
           python-version: '3.12'
       - name: Install lightweight worker process fixtures
-        if: matrix.service == 'orchestrator' && env.FULL == 'true'
+        if: matrix.service == 'orchestrator' && env.FULL == 'true' && steps.select.outputs.python != 'false'
         run: |
           python -m pip install --only-binary ':all:' --require-hashes -r audio-detector/tests/requirements-light.txt
           python infra/ci/link_detector_runtime.py
@@ -126,12 +142,10 @@ jobs:
         working-directory: ${{ matrix.service }}
         run: |
           selection=()
-          if [[ -n "$SHARD" ]]; then
-            selection=("-Dtest=$(python3 ../infra/ci/test_shards.py "$SERVICE" "$SHARD" "$SHARDS")")
-          fi
+          if [[ -n "$TESTS" ]]; then selection=("-Dtest=$TESTS"); fi
           ./mvnw -B verify -Dsurefire.rerunFailingTestsCount=2 "${selection[@]}"
         env:
-          SERVICE: ${{ matrix.service }}
+          TESTS: ${{ steps.select.outputs.tests }}
       # One shard is enough to hand Sonar the classes of an unchanged service.
       - name: compile only (no change in this service)
         if: env.FULL != 'true' && (matrix.shard || 1) == 1
