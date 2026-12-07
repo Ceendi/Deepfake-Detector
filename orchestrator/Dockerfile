@@ -31,7 +31,8 @@ RUN POSTGRES_DB=aot ORCHESTRATOR_DB_USER=aot ORCHESTRATOR_DB_PASSWORD=aot \
         --eureka.client.register-with-eureka=false \
         --eureka.client.fetch-registry=false \
         --spring.rabbitmq.listener.simple.auto-startup=false \
-    && chmod 444 app.aot
+    && chmod 444 app.aot \
+    && rm -rf /tmp/*
 USER app
 EXPOSE 8082
 ENTRYPOINT ["java", "-XX:AOTCache=app.aot", "-jar", "app.jar"]

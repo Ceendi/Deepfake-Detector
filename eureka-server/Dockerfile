@@ -22,7 +22,8 @@ ENV JAVA_TOOL_OPTIONS="-XX:+UseCompactObjectHeaders -XX:MaxRAMPercentage=75"
 RUN EUREKA_USER=aot EUREKA_PASSWORD=aot EUREKA_CSRF_TOKEN=aot \
     LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs \
     java -XX:+UseSerialGC -Xmx512m -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar app.jar \
-    && chmod 444 app.aot
+    && chmod 444 app.aot \
+    && rm -rf /tmp/*
 USER app
 EXPOSE 8761
 ENTRYPOINT ["java", "-XX:AOTCache=app.aot", "-jar", "app.jar"]

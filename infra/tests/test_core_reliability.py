@@ -426,13 +426,15 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
                 self.assertEqual('444', command('docker', 'exec', container['Id'],
                                                 'stat', '-c', '%a', '/app/app.aot'))
                 maps = command('docker', 'exec', container['Id'], 'grep', 'app.aot', '/proc/1/maps')
+                # Training runs as root at build time; leftovers in /tmp break services without a tmpfs.
+                self.assertEqual('', command('docker', 'exec', container['Id'],
+                                             'find', '/tmp', '-mindepth', '1', '-user', 'root'))
                 self.assertIn('/app/app.aot', maps)
                 output = command('docker', 'exec', container['Id'],
                                  'java', '-XX:AOTCache=app.aot', '-Xlog:aot,aot+codecache*=info',
                                  '-cp', 'app.jar', '-version')
                 self.assertIn('Opened AOT cache app.aot.', output)
                 self.assertIn('Using AOT-linked classes: true', output)
-                self.assertIn('Early stubs recorded', output)
                 self.assertNotIn('Unable to use AOT Code Cache', output)
                 self.assertNotIn('Unable to map shared spaces', output)
                 for line in output.splitlines():

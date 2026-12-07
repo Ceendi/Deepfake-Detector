@@ -25,7 +25,8 @@ RUN REDIS_PASSWORD=aot EUREKA_USER=aot EUREKA_PASSWORD=aot EUREKA_CSRF_TOKEN=aot
     java -XX:+UseSerialGC -Xmx512m -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar app.jar \
         --eureka.client.register-with-eureka=false \
         --eureka.client.fetch-registry=false \
-    && chmod 444 app.aot
+    && chmod 444 app.aot \
+    && rm -rf /tmp/*
 USER app
 EXPOSE 8080 9090
 ENTRYPOINT ["java", "-XX:AOTCache=app.aot", "-jar", "app.jar"]

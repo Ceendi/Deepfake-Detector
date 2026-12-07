@@ -34,7 +34,8 @@ RUN FILE_SERVICE_DB_USER=aot FILE_SERVICE_DB_PASSWORD=aot \
         --spring.jpa.properties.jakarta.persistence.database-product-name=PostgreSQL \
         --eureka.client.register-with-eureka=false \
         --eureka.client.fetch-registry=false \
-    && chmod 444 app.aot
+    && chmod 444 app.aot \
+    && rm -rf /tmp/*
 USER app
 EXPOSE 8081
 ENTRYPOINT ["java", "-XX:AOTCache=app.aot", "-jar", "app.jar"]
