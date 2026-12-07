@@ -13,8 +13,8 @@ from urllib.parse import urlencode
 from urllib.request import Request
 
 from test_discovery import (
-    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, prebuilt_tag,
-    resolved_compose, run_tests_in_parallel, tune_disposable_services,
+    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, fast_prometheus_config,
+    prebuilt_tag, resolved_compose, run_tests_in_parallel, tune_disposable_services,
 )
 
 MEMORY_MIB = {'prometheus': 512, 'loki': 512, 'tempo': 512, 'grafana': 256, 'alloy': 256}
@@ -38,9 +38,13 @@ class MonitoringConfigurationTest(unittest.TestCase):
         config = resolved_compose()
         self.assertEqual(config['name'],
                          config['services']['alloy']['environment']['ALLOY_COMPOSE_PROJECT'])
+        self.assertNotIn('ALLOY_DOCKER_REFRESH_INTERVAL',
+                         config['services']['alloy']['environment'])
         alloy = (ROOT / 'infra/alloy/config.alloy').read_text()
         self.assertIn('name = "label"', alloy)
         self.assertIn('"com.docker.compose.project=" + sys.env("ALLOY_COMPOSE_PROJECT")', alloy)
+        self.assertIn('refresh_interval = coalesce(sys.env("ALLOY_DOCKER_REFRESH_INTERVAL"), "60s")',
+                      alloy)
 
 
 class MonitoringValidationTest(unittest.TestCase):
@@ -96,7 +100,7 @@ class MonitoringIntegrationTest(unittest.TestCase):
         prometheus = services['prometheus']
         prometheus.pop('profiles', None)
         prometheus['ports'][0]['published'] = str(port)
-        tune_disposable_services({'prometheus': prometheus}, healthcheck_interval='2s')
+        tune_disposable_services({'prometheus': prometheus}, healthcheck_interval='1s')
         # Serve real HTTP metrics without loading ML models or consuming worker queues.
         # Concurrent like uvicorn: a timed-out scrape of a removed replica keeps retrying its SYN
         # and can connect to the next replica that reuses the IP, leaving an idle socket that
@@ -117,12 +121,13 @@ class MonitoringIntegrationTest(unittest.TestCase):
             'mem_limit': '64m', 'pids_limit': 50,
             'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'],
         } for name in ('video-detector', 'audio-detector')}
-        config = {
-            'services': {'prometheus': prometheus, **detectors},
-            'volumes': {'prometheus-data': {'name': project + '-prometheus-data'}},
-            'networks': {'deepfake': {'name': project + '-network'}},
-        }
         with tempfile.TemporaryDirectory() as directory:
+            fast_prometheus_config({'prometheus': prometheus}, directory)
+            config = {
+                'services': {'prometheus': prometheus, **detectors},
+                'volumes': {'prometheus-data': {'name': project + '-prometheus-data'}},
+                'networks': {'deepfake': {'name': project + '-network'}},
+            }
             compose_file = Path(directory) / 'compose.json'
             compose_file.write_text(json.dumps(config))
 
@@ -165,13 +170,14 @@ class MonitoringIntegrationTest(unittest.TestCase):
             command('docker', 'compose', '--env-file', str(ROOT / '.env.example'),
                     '--profile', 'monitoring', 'build', 'alloy')
             build_args = []
-        tune_disposable_services(services, healthcheck_interval='2s')
+        tune_disposable_services(services, healthcheck_interval='1s')
         prometheus_port, loki_port, tempo_port, grafana_port, alloy_port = available_test_ports(5)
         ports = dict(zip(MEMORY_MIB, (prometheus_port, loki_port, tempo_port, grafana_port, alloy_port)))
         for name, service in services.items():
             service.pop('profiles', None)
             service['ports'][0]['published'] = str(ports[name])
         services['alloy']['environment']['ALLOY_COMPOSE_PROJECT'] = project
+        services['alloy']['environment']['ALLOY_DOCKER_REFRESH_INTERVAL'] = '2s'
         services['grafana']['environment']['GF_SECURITY_ADMIN_PASSWORD'] = uuid.uuid4().hex
         volume_names = ('prometheus-data', 'loki-data', 'tempo-data', 'alloy-data', 'grafana-data')
         config = {
@@ -241,11 +247,11 @@ class MonitoringIntegrationTest(unittest.TestCase):
             self.assertNotIn('excluded-' + project, lines)
 
         self.eventually(collected)
-        # Observe beyond Docker discovery's 60 s refresh so delayed foreign logs cannot pass.
-        deadline = time.monotonic() + 65
+        # Observe beyond three 2 s discovery refreshes so delayed foreign logs cannot pass.
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             collected()
-            time.sleep(2)
+            time.sleep(1)
 
     def eventually(self, check):
         deadline = time.monotonic() + 120

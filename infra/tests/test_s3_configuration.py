@@ -129,7 +129,10 @@ class S3ConfigurationTest(unittest.TestCase):
         }
         tune_disposable_services(
             services,
-            lift_cpu=("seaweedfs-init", "seaweedfs-bucket-init", "renderer-tests", "network-probe"),
+            lift_cpu=(
+                "seaweedfs-init", "seaweedfs-bucket-init", "seaweedfs",
+                "renderer-tests", "network-probe",
+            ),
             healthcheck_interval="1s",
         )
         self.config = {
@@ -289,7 +292,8 @@ class S3ConfigurationTest(unittest.TestCase):
         self.assert_permissions()
         # A new init process rewrites an existing config without dropping
         # identities; bucket provisioning is idempotent on persistent data.
-        self.compose("stop", "seaweedfs")
+        # Short stop timeout: graceful volume flush is not what is under test here.
+        self.compose("stop", "-t", "3", "seaweedfs")
         self.compose("run", "--rm", "--no-deps", "seaweedfs-init")
         self.compose("up", "-d", "--force-recreate", "seaweedfs", "seaweedfs-bucket-init")
         self.wait_for_buckets()
@@ -300,7 +304,7 @@ class S3ConfigurationTest(unittest.TestCase):
         result = self.compose("run", "--rm", "--no-deps", "seaweedfs-init", check=False)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("S3_ADMIN_SECRET must be set and non-empty", result.stderr)
-        self.compose("restart", "seaweedfs")
+        self.compose("restart", "-t", "3", "seaweedfs")
         self.port = self.compose("port", "seaweedfs", "8333").stdout.strip().rsplit(":", 1)[1]
         deadline = time.monotonic() + 90
         while True:

@@ -20,7 +20,7 @@ from urllib.request import Request
 
 from test_discovery import (
     HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, keycloak_base_image,
-    resolved_compose, tune_disposable_services,
+    resolved_compose, tune_disposable_services, tune_ephemeral_postgres,
 )
 
 
@@ -107,15 +107,23 @@ class AnalysisFileOwnershipTest(unittest.TestCase):
             services,
             local_retag=[(n, project + '-' + n) for n, svc in services.items() if 'build' in svc],
         )
+        dropped_volumes = tune_ephemeral_postgres(services, ('postgres', 'keycloak-db'))
         tune_disposable_services(
             services,
-            lift_cpu=('seaweedfs-init', 'seaweedfs-bucket-init', 'keycloak', 'postgres', 'keycloak-db'),
-            healthcheck_interval='2s',
+            lift_cpu=(
+                'seaweedfs-init', 'seaweedfs-bucket-init', 'seaweedfs', 'rabbitmq-init',
+                'rabbitmq', 'redis', 'file-service', 'keycloak', 'postgres', 'keycloak-db',
+            ),
+            healthcheck_interval={'*': '1s', 'rabbitmq': '2s'},
         )
         self.compose_file.write_text(json.dumps({
             'name': project, 'services': services,
-            'volumes': {name: {'name': project + '-' + name} for name in (
-                'pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata', 'seaweedconfig', 'keycloak-pgdata')},
+            'volumes': {
+                name: {'name': project + '-' + name}
+                for name in ('pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata',
+                             'seaweedconfig', 'keycloak-pgdata')
+                if name not in dropped_volumes
+            },
             'networks': {'deepfake': {'name': project + '-network'}},
         }))
         self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')

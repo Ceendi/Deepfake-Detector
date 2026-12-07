@@ -18,7 +18,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
-from test_discovery import ROOT, apply_prebuilt_images, tune_disposable_services
+from test_discovery import (
+    ROOT, apply_prebuilt_images, tune_disposable_services, tune_ephemeral_postgres,
+)
 
 
 class LocalBrowserCookiePolicy(http.cookiejar.DefaultCookiePolicy):
@@ -120,16 +122,22 @@ class KeycloakSecurityTest(unittest.TestCase):
             'networks': ['deepfake'],
         }
         build_args = apply_prebuilt_images(services)
+        dropped_volumes = tune_ephemeral_postgres(services, ('keycloak-db',))
         tune_disposable_services(
             services,
             lift_cpu=('keycloak', 'keycloak-config-cli', 'keycloak-db'),
-            healthcheck_interval='2s',
+            healthcheck_interval='1s',
         )
+        volumes = {
+            name: {'name': project + '-database'}
+            for name in ('keycloak-pgdata',) if name not in dropped_volumes
+        }
         config = {
             'name': project, 'services': services,
-            'volumes': {'keycloak-pgdata': {'name': project + '-database'}},
             'networks': {'deepfake': {'name': project + '-network'}},
         }
+        if volumes:
+            config['volumes'] = volumes
         self.compose_file.write_text(json.dumps(config))
         self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         self.addCleanup(self.failure_logs)

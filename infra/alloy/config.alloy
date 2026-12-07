@@ -2,7 +2,8 @@
 // (no host plugin like the Loki Docker driver, no EOL Promtail) so it works on a clean machine.
 
 discovery.docker "containers" {
-	host = "unix:///var/run/docker.sock"
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = coalesce(sys.env("ALLOY_DOCKER_REFRESH_INTERVAL"), "60s")
 
 	filter {
 		name = "label"
