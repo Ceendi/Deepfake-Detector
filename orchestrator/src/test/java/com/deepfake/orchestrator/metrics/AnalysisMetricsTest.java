@@ -11,6 +11,8 @@ import com.deepfake.orchestrator.repository.AnalysisRepository;
 
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
+import com.deepfake.orchestrator.fusion.FusionBasis;
+import com.deepfake.orchestrator.fusion.Verdict;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
@@ -41,6 +43,19 @@ class AnalysisMetricsTest {
 
         assertThat(registry.get("cache.requests.total").tag("result", "miss").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("cache.requests.total").tag("result", "hit").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void verdictIncrementsCounterWithVerdictAndBasisTags() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        AnalysisMetrics metrics = new AnalysisMetrics(registry, repository);
+
+        metrics.verdict(Verdict.UNCERTAIN, FusionBasis.VIDEO_ONLY);
+
+        assertThat(registry.get("analysis.verdicts").tag("verdict", "uncertain").tag("basis", "video_only")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("analysis.verdicts").tag("verdict", "fake").tag("basis", "av")
+                .counter().count()).isZero();
     }
 
     @Test
@@ -87,6 +102,13 @@ class AnalysisMetricsTest {
             assertThat(scrape).contains("analyses_deleted_total{status=\"" + status + "\"} 0.0");
         }
         assertThat(scrape).doesNotContain("status=\"pending\"").doesNotContain("status=\"processing\"");
+        for (String verdict : new String[] {"fake", "real", "uncertain"}) {
+            for (String basis : new String[] {"av", "video_only", "audio_only"}) {
+                assertThat(scrape).contains(
+                        "analysis_verdicts_total{basis=\"" + basis + "\",verdict=\"" + verdict + "\"} 0.0");
+            }
+        }
+        assertThat(scrape.lines().filter(line -> line.startsWith("analysis_verdicts_total{"))).hasSize(9);
         assertThat(scrape).contains("cache_requests_total{result=\"hit\"} 0.0");
         assertThat(scrape).contains("cache_requests_total{result=\"miss\"} 0.0");
     }
@@ -100,6 +122,7 @@ class AnalysisMetricsTest {
 
         metrics.terminal(AnalysisStatus.FAILED, AnalysisType.AUDIO);
         metrics.cache(true);
+        metrics.verdict(Verdict.FAKE, FusionBasis.AV);
         String scrape = registry.scrape();
 
         assertThat(scrape).contains("analyses_total{");
@@ -110,5 +133,7 @@ class AnalysisMetricsTest {
         assertThat(scrape).contains("analyses_dlq_total");
         assertThat(scrape).doesNotContain("analyses_dlq_total_total");
         assertThat(scrape).contains("analyses_stuck_recovered_total");
+        assertThat(scrape).contains("analysis_verdicts_total{basis=\"av\",verdict=\"fake\"} 1.0");
+        assertThat(scrape).doesNotContain("analysis_verdicts_total_total");
     }
 }

@@ -16,10 +16,12 @@ import com.deepfake.orchestrator.entity.Analysis;
 import com.deepfake.orchestrator.entity.AudioApplicability;
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
+import com.deepfake.orchestrator.fusion.FusionBasis;
 import com.deepfake.orchestrator.fusion.FusionConfig;
 import com.deepfake.orchestrator.fusion.FusionInput;
 import com.deepfake.orchestrator.fusion.FusionResult;
 import com.deepfake.orchestrator.fusion.FusionService;
+import com.deepfake.orchestrator.fusion.Verdict;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
@@ -28,6 +30,7 @@ import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -491,10 +494,15 @@ public class AnalysisService {
         AnalysisStatus status = a.getStatus();
         AnalysisType type = a.getType();
         Instant createdAt = a.getCreatedAt();
+        Verdict verdict = status == AnalysisStatus.COMPLETED ? committedVerdict(a) : null;
+        FusionBasis basis = verdict == null ? null : committedBasis(a);
         afterCommit(() -> {
             metrics.terminal(status, type);
             if (status == AnalysisStatus.COMPLETED) {
                 metrics.duration(type, Duration.between(createdAt, Instant.now()));
+            }
+            if (verdict != null && basis != null) {
+                metrics.verdict(verdict, basis);
             }
         });
         if (a.getStatus() == AnalysisStatus.FAILED || a.getStatus() == AnalysisStatus.CANCELLED) {
@@ -502,6 +510,30 @@ public class AnalysisService {
         }
         pushTerminalAfterCommit(id, a);
         return a;
+    }
+
+    private static @Nullable Verdict committedVerdict(Analysis a) {
+        if (a.getVerdict() == null) return null;
+        try {
+            return Verdict.valueOf(a.getVerdict());
+        } catch (IllegalArgumentException unknown) {
+            return null; // the V9 CHECK constraint makes this unreachable; never fail a committed result
+        }
+    }
+
+    // Basis as fused; rows without fusion_details fall back to the accepted scores (same rule as FusionInput).
+    private static @Nullable FusionBasis committedBasis(Analysis a) {
+        if (a.getFusionDetails() != null && a.getFusionDetails().get("basis") instanceof String name) {
+            try {
+                return FusionBasis.valueOf(name);
+            } catch (IllegalArgumentException unknown) {
+                // fall through to the scores
+            }
+        }
+        if (a.getVideoProb() != null && a.getAudioProb() != null) return FusionBasis.AV;
+        if (a.getVideoProb() != null) return FusionBasis.VIDEO_ONLY;
+        if (a.getAudioProb() != null) return FusionBasis.AUDIO_ONLY;
+        return null;
     }
 
     public void handleProgress(Map<String, Object> payload) {

@@ -23,16 +23,27 @@ class FusionPropertiesTest {
         runner.run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context.getBean(FusionProperties.class)).isEqualTo(FusionProperties.defaults());
-            assertThat(context.getBean(FusionService.class).properties().strategy()).isEqualTo(FusionStrategy.LINEAR_V1);
+            assertThat(context.getBean(FusionService.class).properties().strategy()).isEqualTo(FusionStrategy.FOUR_STATE);
         });
     }
 
     @Test
-    void applicationYamlBindsToShadowModeDefaults() {
+    void applicationYamlBindsToFourStateDefaults() {
         runner.withInitializer(new ConfigDataApplicationContextInitializer()).run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context.getBean(FusionProperties.class)).isEqualTo(FusionProperties.defaults());
         });
+    }
+
+    // Rollback is a single env var: FUSION_STRATEGY=linear-v1 through application.yaml, no code change.
+    @Test
+    void fusionStrategyEnvVarRollsBackToLinearV1() {
+        runner.withInitializer(new ConfigDataApplicationContextInitializer())
+                .withSystemProperties("FUSION_STRATEGY=linear-v1").run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(FusionProperties.class))
+                            .isEqualTo(FusionProperties.defaults().withStrategy(FusionStrategy.LINEAR_V1));
+                });
     }
 
     @Test

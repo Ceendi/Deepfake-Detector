@@ -35,7 +35,7 @@ class FusionDetailsSerializationTest {
 
         assertThat(body).contains("\"fusionDetails\":{\"version\":\"fusion-4state-v1\"");
         Map<String, Object> details = back.fusionDetails();
-        assertThat(details).containsEntry("appliedStrategy", "LINEAR_V1").containsEntry("basis", "AV");
+        assertThat(details).containsEntry("appliedStrategy", "FOUR_STATE").containsEntry("basis", "AV");
         assertThat(new BigDecimal(details.get("pFake").toString())).isEqualByComparingTo("0.9620");
         assertThat(new BigDecimal(details.get("linearProb").toString())).isEqualByComparingTo("0.41400");
         Map<?, ?> states = (Map<?, ?>) details.get("states");

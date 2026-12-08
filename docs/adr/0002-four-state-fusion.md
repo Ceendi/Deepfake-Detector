@@ -1,6 +1,7 @@
 # ADR-0002: Four-state audio-visual fusion with shadow mode and UNCERTAIN
 
-- **Status:** Accepted (shadow mode); switching the default strategy is a separate decision
+- **Status:** Accepted; shadow mode first, then the default strategy switched to `four-state`
+  (see [Default switch](#default-switch))
 - **Date:** 2026-12-08
 - **Deciders:** Backend lead (Osoba 1); verdict thresholds and weights need sign-off from the
   model owners (Osoba 3 video, Osoba 4 audio) and the frontend owner (Osoba 2) for `UNCERTAIN`
@@ -31,8 +32,9 @@ calibrated evidence supports both answers.
    confidently fake. A missing modality is marginalized explicitly; with default parameters the
    single-source path returns the source score unchanged, so VIDEO, AUDIO and FULL without audio
    keep their exact current verdicts and confidences.
-2. **Shadow mode first.** `fusion.strategy` selects the applied score: `linear-v1` (default) or
-   `four-state`. Both scores are always computed and stored in a new `fusion_details JSONB`
+2. **Shadow mode first.** `fusion.strategy` selects the applied score: `four-state` (default
+   since the [default switch](#default-switch)) or `linear-v1` (the initial shadow-mode default,
+   now the rollback). Both scores are always computed and stored in a new `fusion_details JSONB`
    column, written by the same conditional `UPDATE` (CAS) that completes the analysis. The
    impact of switching can be measured with SQL on real analyses before the default changes,
    and switching back is a configuration change, not a redeploy of code.
@@ -56,7 +58,7 @@ not backfilled (`fusionDetails: null`).
 
 ### Positive
 
-- Fixes the "real video, fake audio" blind spot once the strategy is switched, and documents
+- Fixes the "real video, fake audio" blind spot (`four-state` is the default), and documents
   the legacy behaviour through the stored `linearProb`.
 - A data-driven switch: `pFake` and `linearProb` are stored for every completed analysis.
 - A versioned, self-describing record (`version`, `configVersion`, parameters, bucket) for
@@ -66,8 +68,8 @@ not backfilled (`fusionDetails: null`).
 ### Negative / accepted trade-offs
 
 - **Two weak signals add up.** On uncalibrated scores the noisy-OR reports `0.30 / 0.30` as
-  `0.51 → FAKE`. Shadow mode exists to measure this false-positive risk; the decision threshold
-  is configurable.
+  `0.51 → FAKE`. `analysis_verdicts_total{verdict, basis}` tracks the resulting verdict mix; the
+  decision threshold is configurable.
 - **`confidence` keeps its old meaning** (`2·|p − 0.5|`), also for `UNCERTAIN` and a non-default
   threshold. It is a margin, not a calibrated probability.
 - **REST and UI change** even before any verdict changes: `verdict` may be `UNCERTAIN`,
@@ -75,6 +77,22 @@ not backfilled (`fusionDetails: null`).
   response gains `fusionDetails`.
 - **Scale coupling.** Raw detector logits are accepted but ignored (`use-raw-logit=false`) until
   they are calibrated on the `prob_fake` scale; enabling them earlier would move decisions.
+
+## Default switch
+
+The second step makes `four-state` the default (`fusion.strategy`, env `FUSION_STRATEGY`). Only
+two-source FULL analyses change: with the uncalibrated defaults they are decided by the noisy-OR,
+so a verdict can only move from `REAL` to `FAKE` (noisy-OR ≥ max(p_v, p_a) ≥ the weighted
+average). VIDEO, AUDIO and FULL without audio keep identical verdicts and confidences.
+Conformal `UNCERTAIN` and the `av_sync` guard stay disabled.
+
+- **Rollback:** set `FUSION_STRATEGY=linear-v1` and recreate the orchestrator container
+  (`docker compose up -d --no-deps --force-recreate orchestrator` — plain `restart` keeps the old
+  container environment), no code change. Both scores keep being stored, so the impact stays
+  measurable in either direction.
+- **Monitoring:** `analysis_verdicts_total{verdict, basis}` (see
+  [`docs/contracts/metrics.md`](../contracts/metrics.md)) and the Grafana panel "Verdicts by basis"
+  show the verdict mix per fusion basis, including `uncertain` for the later conformal band.
 
 ## Alternatives considered
 
@@ -97,8 +115,9 @@ and stays a pure function.
 
 ### 4. Flip the default immediately
 
-**Rejected:** it would change verdicts on uncalibrated scores without data; shadow mode costs
-one JSONB column and gives that data.
+**Rejected** for the first step: it would change verdicts on uncalibrated scores without data;
+shadow mode costs one JSONB column and gives that data. The flip followed as a separate,
+configuration-reversible step ([Default switch](#default-switch)).
 
 ## References
 

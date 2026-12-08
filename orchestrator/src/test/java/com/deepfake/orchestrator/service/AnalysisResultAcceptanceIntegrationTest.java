@@ -126,28 +126,29 @@ class AnalysisResultAcceptanceIntegrationTest {
         verifyNoInteractions(streams, metrics);
 
         service.handleResult(completed(id, "audio", "0.4", "audio"));
-        assertFull(id, "0.8", "0.4", "FAKE", "0.28");
+        assertFull(id, "0.8", "0.4", "FAKE", "0.76");
         assertThat(stored(id).get("video_details")).isEqualTo(partial.get("video_details"));
         verify(streams, times(1)).sendResult(org.mockito.ArgumentMatchers.eq(id), org.mockito.ArgumentMatchers.any());
         create(); // Exactly one place became available.
         assertCapacityOccupied();
     }
 
+    // RV-FA: the legacy 0.6/0.4 average (0.414) missed a confidently fake audio track; noisy-OR convicts.
     @Test
-    void fullRvFaKeepsLinearVerdictInShadowModeAndRecordsFourStateScore() {
+    void fullRvFaIsFakeUnderFourStateAndRecordsLinearShadowScore() {
         UUID id = seed(AnalysisType.FULL);
         service.handleResult(completed(id, "video", "0.05", "video"));
         assertThat(stored(id).get("fusion_details")).isNull();
 
         service.handleResult(completed(id, "audio", "0.96", "audio"));
 
-        assertFull(id, "0.05", "0.96", "REAL", "0.172");
+        assertFull(id, "0.05", "0.96", "FAKE", "0.924");
         Map<String, Object> fusion = jdbc.queryForMap("""
                 SELECT fusion_details->>'appliedStrategy' AS strategy, fusion_details->>'basis' AS basis,
                     (fusion_details->>'pFake')::numeric AS p_fake, (fusion_details->>'linearProb')::numeric AS linear,
                     (fusion_details->'states'->>'pRvFa')::numeric AS rv_fa
                 FROM analysis WHERE id = ?""", id);
-        assertThat(fusion.get("strategy")).isEqualTo("LINEAR_V1");
+        assertThat(fusion.get("strategy")).isEqualTo("FOUR_STATE");
         assertThat(fusion.get("basis")).isEqualTo("AV");
         assertThat((BigDecimal) fusion.get("p_fake")).isEqualByComparingTo("0.962");
         assertThat((BigDecimal) fusion.get("linear")).isEqualByComparingTo("0.414");
@@ -212,8 +213,9 @@ class AnalysisResultAcceptanceIntegrationTest {
             assertCapacityOccupied();
             String sibling = source.equals("video") ? "audio" : "video";
             service.handleResult(completed(id, sibling, "0.4", "sibling"));
-            BigDecimal total = new BigDecimal(probability).multiply(new BigDecimal(source.equals("video") ? "0.6" : "0.4"))
-                    .add(new BigDecimal("0.4").multiply(new BigDecimal(source.equals("video") ? "0.4" : "0.6")));
+            // Noisy-OR is symmetric in the two sources: 1 - (1 - p)(1 - 0.4).
+            BigDecimal total = BigDecimal.ONE.subtract(BigDecimal.ONE.subtract(new BigDecimal(probability))
+                    .multiply(new BigDecimal("0.6")));
             assertThat(stored(id).get("status")).isEqualTo("COMPLETED");
             assertThat((BigDecimal) stored(id).get("confidence"))
                     .isEqualByComparingTo(total.subtract(new BigDecimal("0.5")).abs().multiply(new BigDecimal("2")));
@@ -238,9 +240,9 @@ class AnalysisResultAcceptanceIntegrationTest {
         assertThat(idempotency.alreadyProcessed(id, source)).isFalse();
         String sibling = type == AnalysisType.VIDEO ? "audio" : "video";
         service.handleResult(completed(id, sibling, "0.4", "sibling"));
+        // Noisy-OR of 0 and 0.4 is 0.4 whichever source is the legacy zero.
         assertFull(id, type == AnalysisType.VIDEO ? "0" : "0.4",
-                type == AnalysisType.AUDIO ? "0" : "0.4", "REAL",
-                type == AnalysisType.VIDEO ? "0.68" : "0.52");
+                type == AnalysisType.AUDIO ? "0" : "0.4", "REAL", "0.2");
         assertThat(stored(id).get(source + "_details")).isNull();
     }
 
@@ -378,7 +380,7 @@ class AnalysisResultAcceptanceIntegrationTest {
         assertCapacityOccupied();
         service.handleResult(completed(id, "video", "0.8", "retry"));
         service.handleResult(completed(id, "audio", "0.4", "audio"));
-        assertFull(id, "0.8", "0.4", "FAKE", "0.28");
+        assertFull(id, "0.8", "0.4", "FAKE", "0.76");
         verify(streams, times(1)).sendResult(org.mockito.ArgumentMatchers.eq(id), org.mockito.ArgumentMatchers.any());
     }
 

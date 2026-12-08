@@ -269,7 +269,7 @@ class TransactionalDispatchIntegrationTest {
         barrier("remaining", "acked");
         awaitResults(2);
         assertThat(stored(id).get("status")).isEqualTo("COMPLETED");
-        assertThat((BigDecimal) stored(id).get("confidence")).isEqualByComparingTo("0.28");
+        assertThat((BigDecimal) stored(id).get("confidence")).isEqualByComparingTo("0.76");
         create(AnalysisType.VIDEO);
     }
 
@@ -546,7 +546,7 @@ class TransactionalDispatchIntegrationTest {
         barrier("crash-audio", "acked");
         awaitResults(3);
         assertThat(stored(id).get("status")).isEqualTo("COMPLETED");
-        assertThat((BigDecimal) stored(id).get("confidence")).isEqualByComparingTo("0.28");
+        assertThat((BigDecimal) stored(id).get("confidence")).isEqualByComparingTo("0.76");
         assertThat(stored(id).get("audio_details").toString()).contains("audio-threshold-v1");
         create(AnalysisType.AUDIO);
     }

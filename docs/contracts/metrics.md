@@ -9,6 +9,7 @@ internal scrape). Names below are the **Prometheus exposition** names (verified 
 |------------------------------|---------|------------------------------------------|---------|
 | `analyses_total`             | counter | `status` (completed/failed/cancelled), `type` (video/audio/full) | One per terminal transition. Funneled through `onTerminal`, so result, cancel, DLQ and stuck-recovery all count once. Recorded after commit, so a rolled-back transition counts nothing. |
 | `analyses_deleted_total`     | counter | `status` (completed/failed/cancelled) | One per analysis the owner permanently deletes (`DELETE /api/analysis/{id}/record`), tagged by the terminal status it carried. Recorded after commit; a losing concurrent delete (`404`) does not count. Independent of `analyses_total` (a cumulative event counter, never decremented) — the live `GET /api/analysis/stats` aggregate is what drops the deleted row. |
+| `analysis_verdicts_total`    | counter | `verdict` (fake/real/uncertain), `basis` (av/video_only/audio_only) | One per `COMPLETED` analysis, tagged by the committed verdict and the fusion basis (`fusionDetails.basis`; rows without it fall back to the accepted scores). Recorded after commit in `onTerminal`, so `sum(analysis_verdicts_total) == analyses_total{status="completed"}` summed over types. `uncertain` stays 0 until conformal fusion or the `av_sync` guard is enabled (see [fusion contract](./fusion-contract.md)). |
 | `analysis_duration_seconds`  | timer   | `type`                                   | End-to-end latency (created → completed). Recorded for `COMPLETED` only — duration is meaningless for an aborted analysis. Histogram buckets are enabled for p95 by type. |
 | `cache_requests_total`       | counter | `result` (hit/miss)                      | `GET /api/analysis/{id}` cache lookups. Redis-down counts as `miss` (fail-open to DB), so a miss spike during a Redis outage is expected, not a bug. |
 | `analyses_inflight`          | gauge   | —                                        | Committed active analyses (`PENDING`/`PROCESSING`) in PostgreSQL, using the same query as admission. Sampled each scrape; returns `0` if the database query fails. This is the brief's `queue_depth`. |
@@ -21,7 +22,7 @@ metric series). RabbitMQ queue depth (`rabbitmq_queue_messages`) comes from the 
 plugin, not from app code.
 
 Every counter series above is registered at 0 at startup, one per label combination (terminal
-statuses × types, terminal statuses, hit/miss), so a fresh stack shows 0 on the dashboard instead
+statuses × types, terminal statuses, verdicts × bases, hit/miss), so a fresh stack shows 0 on the dashboard instead
 of "No data". "No data" on a counter panel therefore means the target is not scraped. Percentiles
 and the cache hit ratio have no value without observations; those panels say so (`noValue`).
 

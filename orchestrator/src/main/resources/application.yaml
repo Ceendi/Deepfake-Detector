@@ -131,9 +131,9 @@ reliability:
     scan-interval-ms: ${RELIABILITY_STUCK_JOB_SCAN_INTERVAL_MS:300000}
     initial-delay: ${RELIABILITY_STUCK_JOB_INITIAL_DELAY:${reliability.stuck-job.threshold-seconds}s}
 fusion:
-  # Verdict strategy (docs/contracts/fusion-contract.md): linear-v1 | four-state. Both scores are always
-  # recorded in fusion_details, so linear-v1 runs four-state fusion in shadow mode.
-  strategy: ${FUSION_STRATEGY:linear-v1}
+  # Verdict strategy (docs/contracts/fusion-contract.md): four-state | linear-v1. Both scores are always
+  # recorded in fusion_details; FUSION_STRATEGY=linear-v1 is the no-redeploy rollback to 0.6 video + 0.4 audio.
+  strategy: ${FUSION_STRATEGY:four-state}
   config-version: ${FUSION_CONFIG_VERSION:uncalibrated-2026-12}
   decision-threshold: ${FUSION_DECISION_THRESHOLD:0.5}
   # Clamp before logit(): 4 decimals on the wire -> logit in [-9.2102, 9.2102].

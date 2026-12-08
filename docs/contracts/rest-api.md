@@ -426,7 +426,7 @@ the file service's retention policy ([`object-storage.md`](./object-storage.md))
       "metadata": { "frames_sampled": 16 }
     }
   },
-  "fusionDetails": { "version": "fusion-4state-v1", "appliedStrategy": "LINEAR_V1", "basis": "VIDEO_ONLY", "...": "..." },
+  "fusionDetails": { "version": "fusion-4state-v1", "appliedStrategy": "FOUR_STATE", "basis": "VIDEO_ONLY", "...": "..." },
   "errorMessage": null,
   "createdAt": "2026-04-21T10:30:00Z",
   "updatedAt": "2026-04-21T10:30:02Z"
@@ -462,7 +462,8 @@ null and `details.audio` records an explicit source outcome:
 This marker has no audio verdict, confidence, model version, metadata or artifact
 arrays. FULL waits for successful video and then uses the video score alone for its
 verdict and distance confidence; completed UI/PDF explain that basis. A successful
-two-source FULL retains its existing 0.6/0.4 aggregation. AUDIO `NO_SPEECH` and `NO_AUDIO_TRACK` remain
+two-source FULL uses four-state (noisy-OR) fusion, see the [fusion contract](./fusion-contract.md);
+`FUSION_STRATEGY=linear-v1` restores the legacy 0.6/0.4 aggregation. AUDIO `NO_SPEECH` and `NO_AUDIO_TRACK` remain
 FAILED; all other unaccepted required-source failures remain fatal for FULL.
 
 `verdict` is `UNCERTAIN` only when either (1) conformal fusion is enabled and the calibrated

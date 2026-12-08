@@ -32,9 +32,9 @@ class FusionServiceTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final BigDecimal HALF = new BigDecimal("0.5");
 
-    private final FusionService linear = new FusionService(FusionProperties.defaults());
-    private final FusionService fourState =
-            new FusionService(FusionProperties.defaults().withStrategy(FusionStrategy.FOUR_STATE));
+    private final FusionService linear =
+            new FusionService(FusionProperties.defaults().withStrategy(FusionStrategy.LINEAR_V1));
+    private final FusionService fourState = new FusionService(FusionProperties.defaults());
 
     @Test
     void rvFaRegression_video005_audio096_isFake() {
@@ -48,7 +48,7 @@ class FusionServiceTest {
         assertDecimal(states.get("pRvFa"), "0.912");
         assertDecimal(states.get("pFvFa"), "0.048");
 
-        // The legacy weighted average misses a confidently fake audio track: documented, not fixed in shadow mode.
+        // The legacy weighted average (FUSION_STRATEGY=linear-v1 rollback) misses a confidently fake audio track.
         FusionResult legacy = linear.fuse(av("0.05", "0.96"));
         assertThat(legacy.verdict()).isEqualTo(Verdict.REAL);
         assertDecimal(legacy.details().get("linearProb"), "0.414");
