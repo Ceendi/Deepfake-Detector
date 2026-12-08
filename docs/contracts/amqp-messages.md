@@ -243,6 +243,27 @@ frames are the ones that most convinced the model of authenticity. Every `metada
 field is source-specific and optional — consumers must not require a field published
 by the other detector.
 
+#### Optional fusion evidence fields
+
+`result` may also carry five optional fields, defined in
+[Fusion contract](./fusion-contract.md). **Consumers must tolerate absence of every new
+field.** They are persisted in the per-source REST details under camelCase keys and do not
+change the verdict or the aggregation above.
+
+| Field | Type | Accepted when |
+|---|---|---|
+| `raw_logit` | number | finite; uncalibrated clip logit before any threshold shift |
+| `reliability` | object | at most 16 keys; only whitelisted keys with the right type are kept (`face_found` boolean; `face_size_px`, `laplacian_blur`, `est_bitrate_crf`, `speech_ratio`, `snr_db`, `eff_bandwidth_hz`, `face_track_count`, `clip_duration_s`, `stall_ood_dist` finite numbers) |
+| `benign_processing` | `{ "score": number, "detected": boolean }` | `score` finite in `[0, 1]`, `detected` boolean |
+| `av_sync` | `{ "score": number, "residual_offset_ms"?: number, "windows"?: integer }` | `score` finite in `[0, 1]`, `residual_offset_ms` finite, `windows` non-negative integer |
+| `modality_verdict` | string | exactly `FAKE`, `REAL` or `UNCERTAIN` |
+
+JSON `null` is treated as absent. For valid RFC 8259 JSON payloads that pass AMQP
+deserialization, an invalid optional field is dropped and logged at `WARN`; it never makes the
+result invalid, never sends it to `analysis.results.dlq` and never fails the analysis
+(unparseable JSON such as bare `NaN`/`Infinity` tokens is rejected earlier by the AMQP
+converter). No queue, routing or argument changes.
+
 Known `error.code` values from the video detector, each with a fixed neutral Polish
 message (diagnostic details stay in logs):
 

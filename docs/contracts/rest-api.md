@@ -471,7 +471,10 @@ verdict before aggregation), `gradcamUrls` (array of ready-to-fetch artifact end
 paths — what clients should use), `gradcamKeys` (the raw object keys in
 `analysis-artifacts`, kept for audit) and `metadata` (detector-defined free-form
 object, snake_case keys; see [`amqp-messages.md`](./amqp-messages.md) for the audio
-fields and the segment cap).
+fields and the segment cap). Entries may also carry the optional, validated fusion evidence
+`rawLogit`, `reliability`, `benignProcessing`, `avSync` and `modalityVerdict`
+(see [`fusion-contract.md`](./fusion-contract.md)); clients must tolerate their absence.
+They do not affect the top-level `verdict`.
 
 ## Realtime progress (SSE)
 
