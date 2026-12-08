@@ -13,3 +13,6 @@ RUN ./node_modules/.bin/vite build && ./node_modules/.bin/keycloakify build
 FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=theme /frontend/dist_keycloak/keycloak-theme.jar /opt/keycloak/providers/keycloak-theme.jar
 USER 1000
+# Pre-augment Quarkus with the repo's build-time options so CI and prod can boot with
+# `start --optimized`. `docker-compose.yml` still runs `start-dev` for local development.
+RUN /opt/keycloak/bin/kc.sh build --db=postgres --health-enabled=true --metrics-enabled=true
