@@ -73,7 +73,7 @@ abstract class AmqpCommitFaultIntegrationSupport {
             .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
                     new PortBinding(Ports.Binding.bindPort(DATABASE_PORT), new ExposedPort(5432))));
     @Container static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.12.0-alpine").withExposedPorts(6379);
-    @Container static final GenericContainer<?> broker = new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
+    @Container static final GenericContainer<?> broker = new GenericContainer<>("rabbitmq:4.4.1-management-alpine")
             .withEnv("RABBITMQ_DEFAULT_USER", "test").withEnv("RABBITMQ_DEFAULT_PASS", "test")
             .withExposedPorts(5672).waitingFor(Wait.forLogMessage(".*Server startup complete.*", 1));
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {

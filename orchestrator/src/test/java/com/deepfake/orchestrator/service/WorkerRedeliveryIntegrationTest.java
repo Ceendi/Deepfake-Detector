@@ -75,7 +75,7 @@ class WorkerRedeliveryIntegrationTest {
     static final GenericContainer<?> redisContainer = new GenericContainer<>("redis:8.12.0-alpine")
             .withExposedPorts(6379);
     @Container
-    static final GenericContainer<?> rabbitContainer = new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
+    static final GenericContainer<?> rabbitContainer = new GenericContainer<>("rabbitmq:4.4.1-management-alpine")
             .withEnv("RABBITMQ_DEFAULT_USER", "test").withEnv("RABBITMQ_DEFAULT_PASS", "test")
             .withExposedPorts(5672).waitingFor(Wait.forLogMessage(".*Server startup complete.*", 1));
 

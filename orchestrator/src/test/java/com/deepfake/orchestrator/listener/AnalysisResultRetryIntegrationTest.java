@@ -61,7 +61,7 @@ class AnalysisResultRetryIntegrationTest {
 
     @Container
     static final GenericContainer<?> rabbit =
-            new GenericContainer<>(DockerImageName.parse("rabbitmq:4.3.8-management-alpine"))
+            new GenericContainer<>(DockerImageName.parse("rabbitmq:4.4.1-management-alpine"))
                     .withEnv("RABBITMQ_DEFAULT_USER", "test")
                     .withEnv("RABBITMQ_DEFAULT_PASS", "test")
                     .withExposedPorts(5672)
