@@ -51,6 +51,12 @@ export interface SourceDetails {
   gradcamKeys?: string[]
   gradcamUrls?: string[]
   metadata?: Record<string, unknown>
+  // Optional fusion evidence (docs/contracts/fusion-contract.md); any of them may be absent.
+  rawLogit?: number
+  reliability?: Record<string, number | boolean>
+  benignProcessing?: { score: number; detected: boolean }
+  avSync?: { score: number; residual_offset_ms?: number; windows?: number }
+  modalityVerdict?: 'FAKE' | 'REAL' | 'UNCERTAIN'
 }
 
 export interface AnalysisDetails {

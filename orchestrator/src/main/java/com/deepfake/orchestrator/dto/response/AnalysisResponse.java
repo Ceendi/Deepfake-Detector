@@ -32,7 +32,9 @@ public record AnalysisResponse(
         BigDecimal audioProb,
         @Schema(description = "Per-source results. FULL audio may be a NOT_APPLICABLE marker with reason "
                 + "NO_SPEECH or NO_AUDIO_TRACK and a localized message, without an audio score. "
-                + "FULL then completes from successful video alone; verdict and confidence use video only.")
+                + "FULL then completes from successful video alone; verdict and confidence use video only. "
+                + "Source entries may carry optional fusion evidence (rawLogit, reliability, benignProcessing, "
+                + "avSync, modalityVerdict) that does not affect the verdict.")
         Map<String, Object> details,
         String errorMessage,
         Instant createdAt,
