@@ -115,11 +115,31 @@ class AnalysisRepositoryIntegrationTest {
     }
 
     @Test
+    void completeWritesVerdictAndFusionDetailsInTheSameCas() {
+        UUID id = persist("alice", Instant.now());
+        Map<String, Object> fusion = Map.of("version", "fusion-4state-v1", "basis", "VIDEO_ONLY",
+                "pFake", new BigDecimal("0.8000"));
+        List<AnalysisStatus> active = List.of(AnalysisStatus.PENDING, AnalysisStatus.PROCESSING);
+
+        assertThat(repository.complete(id, AnalysisStatus.COMPLETED, "UNCERTAIN", new BigDecimal("0.6000"),
+                fusion, active, Instant.now())).isEqualTo(1);
+        assertThat(repository.complete(id, AnalysisStatus.COMPLETED, "FAKE", new BigDecimal("0.9000"),
+                Map.of("version", "loser"), active, Instant.now())).isZero();
+
+        Analysis stored = repository.findById(id).orElseThrow();
+        assertThat(stored.getVerdict()).isEqualTo("UNCERTAIN");
+        assertThat(stored.getFusionDetails()).containsEntry("version", "fusion-4state-v1")
+                .containsEntry("basis", "VIDEO_ONLY");
+        assertThat(new BigDecimal(stored.getFusionDetails().get("pFake").toString())).isEqualByComparingTo("0.8");
+    }
+
+    @Test
     void userStatsAggregatesAndScopesToOneUser() {
         Instant now = Instant.now();
         Instant old = now.minusSeconds(30L * 24 * 3600); // outside the 7-day window
         statRow("alice", now.minusSeconds(60), AnalysisType.VIDEO, AnalysisStatus.COMPLETED, "FAKE", "0.8000");
         statRow("alice", old, AnalysisType.FULL, AnalysisStatus.COMPLETED, "REAL", "0.6000");
+        statRow("alice", now.minusSeconds(90), AnalysisType.FULL, AnalysisStatus.COMPLETED, "UNCERTAIN", "0.1000");
         statRow("alice", now.minusSeconds(120), AnalysisType.AUDIO, AnalysisStatus.FAILED, null, null);
         statRow("alice", now.minusSeconds(180), AnalysisType.VIDEO, AnalysisStatus.PROCESSING, null, null);
         statRow("alice", old, AnalysisType.AUDIO, AnalysisStatus.CANCELLED, null, null);
@@ -127,18 +147,20 @@ class AnalysisRepositoryIntegrationTest {
 
         UserStats stats = repository.userStats("alice", now.minusSeconds(7L * 24 * 3600));
 
-        assertThat(stats.total()).isEqualTo(5);
-        assertThat(stats.completed()).isEqualTo(2);
+        assertThat(stats.total()).isEqualTo(6);
+        assertThat(stats.completed()).isEqualTo(3);
         assertThat(stats.failed()).isEqualTo(1);
         assertThat(stats.cancelled()).isEqualTo(1);
         assertThat(stats.inProgress()).isEqualTo(1);
         assertThat(stats.video()).isEqualTo(2);
         assertThat(stats.audio()).isEqualTo(2);
-        assertThat(stats.full()).isEqualTo(1);
+        assertThat(stats.full()).isEqualTo(2);
         assertThat(stats.fake()).isEqualTo(1);
         assertThat(stats.real()).isEqualTo(1);
-        assertThat(stats.avgConfidence()).isEqualTo(0.7, offset(1e-9));
-        assertThat(stats.last7Days()).isEqualTo(3);
+        assertThat(stats.uncertain()).isEqualTo(1);
+        assertThat(stats.fake() + stats.real() + stats.uncertain()).isEqualTo(stats.completed());
+        assertThat(stats.avgConfidence()).isEqualTo(0.5, offset(1e-9));
+        assertThat(stats.last7Days()).isEqualTo(4);
         // timestamptz keeps microseconds; Instant.now() may carry nanos — compare with tolerance
         assertThat(stats.lastAnalysisAt()).isCloseTo(now.minusSeconds(60), within(1, ChronoUnit.MILLIS));
     }
@@ -151,6 +173,7 @@ class AnalysisRepositoryIntegrationTest {
         assertThat(stats.completed()).isZero();
         assertThat(stats.inProgress()).isZero();
         assertThat(stats.fake()).isZero();
+        assertThat(stats.uncertain()).isZero();
         assertThat(stats.last7Days()).isZero();
         assertThat(stats.avgConfidence()).isNull();
         assertThat(stats.lastAnalysisAt()).isNull();

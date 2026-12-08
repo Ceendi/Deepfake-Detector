@@ -20,6 +20,7 @@ function failedAnalysis(errorMessage: string): Analysis {
     videoProb: 0.8,
     audioProb: null,
     details: null,
+    fusionDetails: null,
     errorMessage,
     createdAt: '2026-10-11T10:00:00Z',
     updatedAt: '2026-10-11T10:00:00Z',

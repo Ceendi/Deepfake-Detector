@@ -106,6 +106,12 @@ class AnalysisServiceAggregationRaceIntegrationTest {
                 assertThat(a.getVideoProb()).as("video prob survived round %d", i).isNotNull();
                 assertThat(a.getAudioProb()).as("audio prob survived round %d", i).isNotNull();
                 assertThat(a.getStatus()).isEqualTo(AnalysisStatus.COMPLETED);
+                // The single CAS winner fused both committed scores, never a half-written pair.
+                assertThat(a.getFusionDetails()).as("fusion details round %d", i)
+                        .containsEntry("basis", "AV").containsEntry("appliedStrategy", "LINEAR_V1");
+                assertThat(new java.math.BigDecimal(a.getFusionDetails().get("linearProb").toString()))
+                        .isEqualByComparingTo("0.64");
+                assertThat(a.getVerdict()).isEqualTo("FAKE");
             }
         } finally {
             pool.shutdownNow();

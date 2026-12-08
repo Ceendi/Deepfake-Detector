@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge/Badge'
 import { ProgressBar } from '@/components/ui/ProgressBar/ProgressBar'
 
 import { useFileMeta } from '@/api/file-meta'
+import { verdictLabel, verdictTone } from '@/pages/AnalysisResult/result-utils'
 import styles from '../History.module.css'
 
 const dayFmt = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'long' })
@@ -69,8 +70,8 @@ export function HistoryRow({ analysis }: { analysis: AnalysisSummary }) {
 
       <span className={styles.verdict}>
         {analysis.status === 'COMPLETED' ? (
-          <Badge variant={analysis.verdict === 'FAKE' ? 'danger' : 'success'} size="sm" soft>
-            {analysis.verdict}
+          <Badge variant={verdictTone(analysis.verdict)} size="sm" soft>
+            {analysis.verdict && verdictLabel(analysis.verdict)}
           </Badge>
         ) : inProgress ? (
           <ProgressBar className={styles.miniProgress} />

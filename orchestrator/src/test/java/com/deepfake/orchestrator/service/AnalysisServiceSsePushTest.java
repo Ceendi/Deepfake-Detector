@@ -8,6 +8,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.fusion.FusionProperties;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.redis.OptionalRedisOperations;
 
 import java.time.Duration;
@@ -67,6 +69,7 @@ class AnalysisServiceSsePushTest {
 
     @Mock ArtifactCleanupStore artifactCleanup;
 
+    @Spy FusionService fusion = new FusionService(FusionProperties.defaults());
     @InjectMocks
     AnalysisService service;
 
@@ -94,7 +97,7 @@ class AnalysisServiceSsePushTest {
     void completedResultPushesResultThenCompletes() {
         givenAnalysis(AnalysisType.VIDEO, new BigDecimal("0.8"), null);
         when(repository.writeVideoProb(eq(id), any(), any(), any(), any())).thenReturn(1);
-        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any())).thenReturn(1);
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any())).thenReturn(1);
 
         service.handleResult(Map.of(
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
@@ -126,7 +129,7 @@ class AnalysisServiceSsePushTest {
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
                 "result", Map.of("prob_fake", "0.7")));
 
-        verify(repository, never()).complete(any(), any(), any(), any(), any(), any());
+        verify(repository, never()).complete(any(), any(), any(), any(), any(), any(), any());
         verify(streams, never()).sendResult(any(), any());
     }
 

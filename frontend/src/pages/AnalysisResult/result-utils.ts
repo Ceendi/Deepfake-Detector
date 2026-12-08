@@ -3,6 +3,7 @@ import type {
   AnalysisType,
   AudioSegmentPrediction,
   SourceDetails,
+  SourceVerdict,
   Verdict,
 } from '@/api/types'
 
@@ -59,7 +60,7 @@ export function analysisDuration(createdAt: string, updatedAt: string): string {
 
 // Shared decision rule and confidence match the persisted orchestrator result.
 export interface SourceOutcome {
-  verdict: Verdict
+  verdict: SourceVerdict
   confidence: number
 }
 export function sourceOutcome(prob: number): SourceOutcome {
@@ -67,6 +68,20 @@ export function sourceOutcome(prob: number): SourceOutcome {
     verdict: prob > 0.5 ? 'FAKE' : 'REAL',
     confidence: Number((Math.abs(prob - 0.5) * 2).toFixed(4)),
   }
+}
+
+const VERDICT_LABEL: Record<Verdict, string> = {
+  FAKE: 'FAKE',
+  REAL: 'REAL',
+  UNCERTAIN: 'Niejednoznaczny',
+}
+export const verdictLabel = (verdict: Verdict): string => VERDICT_LABEL[verdict]
+
+export type VerdictTone = 'danger' | 'success' | 'warning'
+export function verdictTone(verdict: Verdict | null | undefined): VerdictTone {
+  if (verdict === 'FAKE') return 'danger'
+  if (verdict === 'UNCERTAIN') return 'warning'
+  return 'success'
 }
 
 export function isAudioNotApplicable(analysis: Analysis): boolean {

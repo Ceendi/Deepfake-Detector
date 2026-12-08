@@ -7,6 +7,8 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.fusion.FusionProperties;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.redis.OptionalRedisOperations;
 
 import java.time.Duration;
@@ -56,6 +58,7 @@ class AnalysisServiceResultDetailsTest {
 
     @Mock ArtifactCleanupStore artifactCleanup;
 
+    @Spy FusionService fusion = new FusionService(FusionProperties.defaults());
     @InjectMocks AnalysisService service;
 
     @Captor
@@ -123,7 +126,7 @@ class AnalysisServiceResultDetailsTest {
                 .audioProb(type == AnalysisType.AUDIO ? new BigDecimal("0.91") : null)
                 .build();
         when(repository.findById(id)).thenReturn(Optional.of(a));
-        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any()))
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any()))
                 .thenReturn(1);
     }
 }

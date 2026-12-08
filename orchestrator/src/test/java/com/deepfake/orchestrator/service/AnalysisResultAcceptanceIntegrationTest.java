@@ -133,6 +133,27 @@ class AnalysisResultAcceptanceIntegrationTest {
         assertCapacityOccupied();
     }
 
+    @Test
+    void fullRvFaKeepsLinearVerdictInShadowModeAndRecordsFourStateScore() {
+        UUID id = seed(AnalysisType.FULL);
+        service.handleResult(completed(id, "video", "0.05", "video"));
+        assertThat(stored(id).get("fusion_details")).isNull();
+
+        service.handleResult(completed(id, "audio", "0.96", "audio"));
+
+        assertFull(id, "0.05", "0.96", "REAL", "0.172");
+        Map<String, Object> fusion = jdbc.queryForMap("""
+                SELECT fusion_details->>'appliedStrategy' AS strategy, fusion_details->>'basis' AS basis,
+                    (fusion_details->>'pFake')::numeric AS p_fake, (fusion_details->>'linearProb')::numeric AS linear,
+                    (fusion_details->'states'->>'pRvFa')::numeric AS rv_fa
+                FROM analysis WHERE id = ?""", id);
+        assertThat(fusion.get("strategy")).isEqualTo("LINEAR_V1");
+        assertThat(fusion.get("basis")).isEqualTo("AV");
+        assertThat((BigDecimal) fusion.get("p_fake")).isEqualByComparingTo("0.962");
+        assertThat((BigDecimal) fusion.get("linear")).isEqualByComparingTo("0.414");
+        assertThat((BigDecimal) fusion.get("rv_fa")).isEqualByComparingTo("0.912");
+    }
+
     static Stream<Arguments> competingResults() {
         return Stream.of("video", "audio").flatMap(source -> Stream.of(false, true)
                 .flatMap(failure -> Stream.of(false, true)

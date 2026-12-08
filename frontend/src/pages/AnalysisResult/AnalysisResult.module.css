@@ -142,6 +142,14 @@
   background: var(--color-success);
   color: var(--color-on-success);
 }
+.hero[data-tone='uncertain'] {
+  border-color: var(--color-warning);
+  background: var(--color-warning-surface);
+}
+.hero[data-tone='uncertain'] .verdictPill {
+  background: var(--color-warning);
+  color: var(--color-on-warning);
+}
 .heroTitle {
   margin: 0;
   font-size: var(--font-size-xl);

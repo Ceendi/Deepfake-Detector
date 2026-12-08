@@ -26,7 +26,7 @@ public record AnalysisResponse(
         String fileKey,
         AnalysisType type,
         AnalysisStatus status,
-        String verdict,
+        @Schema(allowableValues = {"FAKE", "REAL", "UNCERTAIN"}, nullable = true) String verdict,
         BigDecimal confidence,
         BigDecimal videoProb,
         BigDecimal audioProb,
@@ -36,6 +36,11 @@ public record AnalysisResponse(
                 + "Source entries may carry optional fusion evidence (rawLogit, reliability, benignProcessing, "
                 + "avSync, modalityVerdict) that does not affect the verdict.")
         Map<String, Object> details,
+        @Schema(description = "Fused outcome per docs/contracts/fusion-contract.md: applied strategy, basis "
+                + "(AV, VIDEO_ONLY, AUDIO_ONLY), four-state probabilities, pFake, legacy linearProb, decision "
+                + "threshold, conformal bucket and corroboration flags. Null unless COMPLETED, and for "
+                + "analyses completed before fusion details were recorded.", nullable = true)
+        Map<String, Object> fusionDetails,
         String errorMessage,
         Instant createdAt,
         Instant updatedAt) {
@@ -53,6 +58,7 @@ public record AnalysisResponse(
                 a.getVideoProb(),
                 a.getAudioProb(),
                 details(a),
+                a.getFusionDetails(),
                 a.getErrorMessage(),
                 a.getCreatedAt(),
                 a.getUpdatedAt());

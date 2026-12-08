@@ -2,16 +2,22 @@
 
 ## Status
 
-This contract defines the optional **evidence fields** detectors may add to
-`analysis.results` `result` (see [AMQP Message Contracts](./amqp-messages.md#result--detector--orchestrator)).
-The Orchestrator validates them and persists them in the per-source REST details
-(`details.video` / `details.audio`). They do **not** change any verdict today: the final
-verdict still comes from `prob_fake` and the existing aggregation. The four-state fusion
-engine that will consume these fields arrives in later changes and will extend this
-document.
+This contract defines:
+
+1. the optional **evidence fields** detectors may add to `analysis.results` `result`
+   (see [AMQP Message Contracts](./amqp-messages.md#result--detector--orchestrator)). The
+   Orchestrator validates them and persists them in the per-source REST details
+   (`details.video` / `details.audio`);
+2. the Orchestrator's **four-state fusion** of the accepted source scores and its REST view,
+   `fusionDetails` (see [ADR-0002](../adr/0002-four-state-fusion.md)).
+
+The fusion runs in **shadow mode** by default (`fusion.strategy=linear-v1`): the verdict and
+confidence still come from the legacy `0.6·video + 0.4·audio` score, while the four-state result is
+computed and stored next to it. Conformal `UNCERTAIN` and the `av_sync` guard are implemented but
+disabled.
 
 No queue, exchange, routing key, queue argument or broker permission changes. Detectors may
-start sending the fields at any time; older Orchestrators ignore them.
+start sending the evidence fields at any time; older Orchestrators ignore them.
 
 ## Compatibility rules
 
@@ -93,3 +99,145 @@ produce `FAKE` on its own.
 
 The per-source three-state verdict. `UNCERTAIN` is accepted on the wire and stored in the
 source details only; it does not reach the top-level analysis verdict.
+
+## Four-state fusion
+
+The fusion is a pure function of the accepted source scores, the per-source details above and
+the `fusion.*` configuration. It runs once per analysis, inside the terminal transition: its result
+(`verdict`, `confidence`, `fusionDetails`) is written by the same conditional `UPDATE` as
+`status = COMPLETED`, so only the transition winner writes it. Waiting for the second source,
+idempotency, retries and recovery are unchanged.
+
+### Inputs
+
+For each source with an accepted score (`p` = `prob_fake`, 4 decimals):
+
+```text
+l = (use-raw-logit && rawLogit present) ? rawLogit : logit(clamp(p, eps, 1 - eps))
+s = l / T + b                      (s = v for video, a for audio)
+logit(p) = ln(p) - ln(1 - p),  eps = fusion.prob-epsilon = 1e-4  ->  |l| <= 9.2102
+```
+
+`use-raw-logit` defaults to `false` because `raw_logit` is not on the `prob_fake` scale until it
+is calibrated. `inputs.logitSource` records `PROB_FAKE`, `RAW_LOGIT` or `MIXED`.
+
+### Joint distribution (both sources: basis `AV`)
+
+States `(i, j)`: `i` = video fake, `j` = audio fake.
+
+```text
+z00 = 0             + g·delta_rvRa
+z10 = v             + g·delta_fvRa
+z01 = a             + g·delta_rvFa
+z11 = v + a + gamma + g·delta_fvFa
+P(i,j) = exp(z_ij - m) / sum exp(z_kl - m),   m = max z      (log-sum-exp)
+pFake  = P10 + P01 + P11 = 1 - P00
+```
+
+`g` in `[0, 1]` is a reliability gate that depends only on input reliability, never on `v` or
+`a`, so `pFake` never decreases when either source score increases. The current gate is `g = 0`.
+
+With the default parameters (`T = 1`, `b = 0`, `gamma = 0`, `delta = 0`) the distribution
+factorizes and `pFake = 1 - (1 - p_v)(1 - p_a)` (noisy-OR). This case is computed exactly in
+decimal arithmetic from the 4-decimal source scores.
+
+### Missing modality (basis `VIDEO_ONLY` / `AUDIO_ONLY`)
+
+A modality without an accepted score (VIDEO, AUDIO, or FULL whose audio is `NOT_APPLICABLE`) is
+marginalized, never replaced by zero:
+
+```text
+VIDEO_ONLY: pFake = sigmoid(v + marginal.video-only-bias)
+AUDIO_ONLY: pFake = sigmoid(a + marginal.audio-only-bias)
+```
+
+With default parameters `pFake` is the source `prob_fake` itself, without a float round trip, so
+single-source verdicts and confidences are identical to the legacy behaviour
+(`0.5000 -> REAL`, `0.5001 -> FAKE`).
+
+### Strategy, verdict and confidence
+
+| `fusion.strategy` | Applied score `p` |
+|---|---|
+| `linear-v1` (default) | `linearProb`: `0.6·p_v + 0.4·p_a`, or the single source score |
+| `four-state` | `pFake` |
+
+Both scores are always stored. Then:
+
+```text
+conformal disabled: verdict = p > decision-threshold ? FAKE : REAL     (strictly greater)
+conformal enabled:  C = { y : 1 - p(y) <= qhat[bucket][y] },  p(FAKE) = p, p(REAL) = 1 - p
+                    {REAL} -> REAL, {FAKE} -> FAKE, {REAL, FAKE} or {} -> UNCERTAIN
+confidence = 2·|p - 0.5|
+```
+
+`confidence` keeps its existing meaning (distance from `0.5`, stored as `DECIMAL(5,4)`), also when
+`decision-threshold != 0.5` and for `UNCERTAIN`. It is not a calibrated probability.
+
+### Conformal buckets
+
+The bucket is always computed and stored, also when conformal is disabled:
+
+| Basis | `NORMAL` | `LOW` |
+|---|---|---|
+| `AV` | `AV_NORMAL` | `AV_LOW` |
+| `VIDEO_ONLY` | `VIDEO_ONLY_NORMAL` | `VIDEO_ONLY_LOW` |
+| `AUDIO_ONLY` | `AUDIO_ONLY_NORMAL` | `AUDIO_ONLY_LOW` |
+
+`LOW` means a present source reports `reliability.face_found == false` or
+`benign_processing.detected == true`. A missing field is not evidence. When
+`fusion.conformal.enabled=true`, all six buckets need `qhat-real` and `qhat-fake` in `[0, 1]`,
+otherwise the Orchestrator does not start.
+
+### `av_sync` corroboration guard
+
+Disabled by default (`fusion.corroboration.av-sync-enabled=false`). When enabled and the highest
+`avSync.score` of the present sources exceeds `av-sync-uncertain-above` while the verdict is not
+`FAKE`, `av_sync` would tip the decision. It may do so only when at least one source score
+alone exceeds `decision-threshold` (verdict becomes `FAKE`); otherwise the verdict becomes
+`UNCERTAIN` and `corroboration.guardTriggered = true`. `av_sync` alone never produces `FAKE`.
+
+## REST `fusionDetails`
+
+`GET /api/analysis/{id}` returns `fusionDetails` (see [REST API](./rest-api.md#analysis-shape)):
+`null` unless `COMPLETED` and for analyses completed before the column existed (no backfill).
+Probabilities and logits are rounded to 4 decimals; `linearProb` keeps the exact legacy value and
+`params` echo the configuration.
+
+```json
+"fusionDetails": {
+  "version": "fusion-4state-v1",
+  "configVersion": "uncalibrated-2026-12",
+  "appliedStrategy": "LINEAR_V1",
+  "basis": "AV",
+  "inputs": { "videoLogit": -2.9444, "audioLogit": 3.1781, "logitSource": "PROB_FAKE" },
+  "params": { "tVideo": 1.0, "tAudio": 1.0, "bVideo": 0.0, "bAudio": 0.0, "gamma": 0.0,
+              "delta": { "rvRa": 0.0, "fvRa": 0.0, "rvFa": 0.0, "fvFa": 0.0 }, "gate": 0.0,
+              "videoOnlyBias": 0.0, "audioOnlyBias": 0.0 },
+  "states": { "pRvRa": 0.038, "pFvRa": 0.002, "pRvFa": 0.912, "pFvFa": 0.048,
+              "pRv": null, "pFv": null, "pRa": null, "pFa": null },
+  "pFake": 0.962,
+  "linearProb": 0.414,
+  "decisionThreshold": 0.5,
+  "conformal": { "enabled": false, "bucket": "AV_NORMAL", "qhatReal": null, "qhatFake": null,
+                 "predictionSet": null },
+  "corroboration": { "avSyncApplied": false, "guardTriggered": false },
+  "reliability": { "faceFound": null, "benignProcessing": false }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `version` | fusion algorithm version (`fusion-4state-v1`) |
+| `configVersion` | `fusion.config-version` of the parameters used |
+| `appliedStrategy` | `LINEAR_V1` \| `FOUR_STATE`: which score decided `verdict` |
+| `basis` | `AV` \| `VIDEO_ONLY` \| `AUDIO_ONLY` |
+| `states` | `AV`: `pRvRa` (real video, real audio), `pFvRa`, `pRvFa`, `pFvFa`; `VIDEO_ONLY`: `pRv`, `pFv`; `AUDIO_ONLY`: `pRa`, `pFa`; all others `null` |
+| `pFake` / `linearProb` | four-state and legacy scores (both always present) |
+| `conformal.predictionSet` | `null` when disabled, otherwise the labels in the prediction set |
+| `reliability.faceFound` | video `reliability.face_found`, `null` when not reported |
+
+`AnalysisSummary` (history list) and the SSE `result` event do not carry `fusionDetails`.
+Consumers must tolerate unknown keys. The shared fixture
+`orchestrator/src/test/resources/contracts/fusion-v1-results.json` pins the expected values and is
+exercised by both the Orchestrator and the frontend tests.

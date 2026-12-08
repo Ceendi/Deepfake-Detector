@@ -28,6 +28,7 @@ function analysis(fileKey = `${FILE_ID}.mp4`): Analysis {
     videoProb: null,
     audioProb: null,
     details: null,
+    fusionDetails: null,
     errorMessage: 'error',
     createdAt: '2026-10-15T10:00:00Z',
     updatedAt: '2026-10-15T10:01:00Z',

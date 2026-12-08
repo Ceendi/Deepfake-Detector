@@ -37,6 +37,7 @@ export const VERDICT_OPTIONS: FilterOption[] = [
   { value: 'all', label: 'wszystkie' },
   { value: 'FAKE', label: 'FAKE' },
   { value: 'REAL', label: 'REAL' },
+  { value: 'UNCERTAIN', label: 'Niejednoznaczny' },
 ]
 
 export const RANGE_OPTIONS: FilterOption[] = [

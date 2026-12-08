@@ -1,6 +1,7 @@
 package com.deepfake.orchestrator.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -143,6 +144,47 @@ class FlywayMigrationIntegrationTest {
                 assertThat(result.getBoolean("video")).isTrue();
                 assertThat(result.getObject("audio")).isNull();
             }
+        }
+    }
+
+    @Test
+    void fusionDetailsUpgradeKeepsHistoryAndClosesTheVerdictSet() throws Exception {
+        var upgrade = Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .locations("classpath:db/migration").schemas("fusion_upgrade");
+        upgrade.target("8").load().migrate();
+        try (var connection = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var statement = connection.createStatement()) {
+            statement.execute("""
+                    INSERT INTO fusion_upgrade.analysis (id, user_id, file_id, file_key, type, status, verdict, confidence)
+                    VALUES (gen_random_uuid(), 'alice', 'file', 'key', 'VIDEO', 'COMPLETED', 'FAKE', 0.7400),
+                           (gen_random_uuid(), 'alice', 'file', 'key', 'AUDIO', 'COMPLETED', 'REAL', 0.2000),
+                           (gen_random_uuid(), 'alice', 'file', 'key', 'FULL', 'PROCESSING', NULL, NULL)
+                    """);
+            Flyway.configure().dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                    .locations("classpath:db/migration").schemas("fusion_upgrade").load().migrate();
+
+            try (var result = statement.executeQuery("""
+                    SELECT count(*) AS rows, count(fusion_details) AS fused FROM fusion_upgrade.analysis
+                    """)) {
+                assertThat(result.next()).isTrue();
+                assertThat(result.getInt("rows")).isEqualTo(3);
+                assertThat(result.getInt("fused")).isZero(); // no backfill
+            }
+            assertThat(query("SELECT data_type FROM information_schema.columns WHERE table_schema = 'fusion_upgrade' "
+                    + "AND table_name = 'analysis' AND column_name = 'fusion_details'")).containsExactly("jsonb");
+            assertThat(query("SELECT convalidated::text FROM pg_constraint WHERE conname = 'chk_analysis_verdict' "
+                    + "AND connamespace = 'fusion_upgrade'::regnamespace")).containsExactly("true");
+
+            statement.execute("""
+                    UPDATE fusion_upgrade.analysis SET verdict = 'UNCERTAIN',
+                        fusion_details = '{"version": "fusion-4state-v1", "pFake": 0.51}'::jsonb
+                    WHERE type = 'FULL'
+                    """);
+            assertThatThrownBy(() -> statement.execute(
+                    "UPDATE fusion_upgrade.analysis SET verdict = 'MAYBE' WHERE type = 'VIDEO'"))
+                    .isInstanceOf(java.sql.SQLException.class)
+                    .hasMessageContaining("chk_analysis_verdict");
         }
     }
 

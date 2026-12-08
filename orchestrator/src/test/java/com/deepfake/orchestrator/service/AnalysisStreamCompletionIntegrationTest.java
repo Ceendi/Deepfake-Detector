@@ -50,8 +50,22 @@ import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
-/** Real PostgreSQL, real service proxies and registry; test transactions do not hide commits. */
-@DataJpaTest(showSql = false)
+/**
+ * Real PostgreSQL, real service proxies and registry; test transactions do not hide commits.
+ * Conformal fusion is enabled: NORMAL buckets keep 0.8 a FAKE singleton, LOW buckets make it UNCERTAIN.
+ */
+@DataJpaTest(showSql = false, properties = {
+        "fusion.conformal.enabled=true",
+        "fusion.conformal.buckets.av-normal.qhat-real=0.5", "fusion.conformal.buckets.av-normal.qhat-fake=0.5",
+        "fusion.conformal.buckets.video-only-normal.qhat-real=0.5",
+        "fusion.conformal.buckets.video-only-normal.qhat-fake=0.5",
+        "fusion.conformal.buckets.audio-only-normal.qhat-real=0.5",
+        "fusion.conformal.buckets.audio-only-normal.qhat-fake=0.5",
+        "fusion.conformal.buckets.av-low.qhat-real=0.9", "fusion.conformal.buckets.av-low.qhat-fake=0.9",
+        "fusion.conformal.buckets.video-only-low.qhat-real=0.9",
+        "fusion.conformal.buckets.video-only-low.qhat-fake=0.9",
+        "fusion.conformal.buckets.audio-only-low.qhat-real=0.9",
+        "fusion.conformal.buckets.audio-only-low.qhat-fake=0.9"})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
 @Import({AnalysisService.class, AnalysisStreamCompletionIntegrationTest.RegistryConfig.class})
@@ -158,6 +172,31 @@ class AnalysisStreamCompletionIntegrationTest {
             finish();
         }
         assertResult(emitter);
+    }
+
+    @Test
+    void uncertainVerdictIsPushedAndReplayedWithUnchangedEventShape() {
+        var live = (RecordingEmitter) service.openStream(id, "alice");
+        RegistryTestHarness.ready(streams, live);
+        service.handleResult(Map.of("analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
+                "result", Map.of("prob_fake", "0.8", "reliability", Map.of("face_found", false))));
+
+        for (RecordingEmitter emitter : List.of(live, (RecordingEmitter) service.openStream(id, "alice"))) {
+            RegistryTestHarness.ready(streams, emitter);
+            await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(emitter.closed).isTrue());
+            assertThat(emitter.results).singleElement().satisfies(result -> {
+                assertThat(result.status()).isEqualTo("COMPLETED");
+                assertThat(result.verdict()).isEqualTo("UNCERTAIN");
+                assertThat(result.confidence()).isEqualByComparingTo("0.6");
+            });
+        }
+        Analysis stored = repository.findById(id).orElseThrow();
+        assertThat(stored.getVerdict()).isEqualTo("UNCERTAIN");
+        assertThat(stored.getFusionDetails()).containsEntry("basis", "VIDEO_ONLY");
+        @SuppressWarnings("unchecked") Map<String, Object> conformal =
+                (Map<String, Object>) stored.getFusionDetails().get("conformal");
+        assertThat(conformal)
+                .containsEntry("bucket", "VIDEO_ONLY_LOW").containsEntry("enabled", true);
     }
 
     @Test

@@ -27,6 +27,7 @@ function analysis(prob: number, details: SourceDetails): Analysis {
     videoProb: null,
     audioProb: prob,
     details: { audio: details },
+    fusionDetails: null,
     errorMessage: null,
     createdAt: '2026-10-04T10:00:00Z',
     updatedAt: '2026-10-04T10:00:00Z',

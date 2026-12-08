@@ -1,0 +1,150 @@
+{
+  "contract": "fusion-4state-v1",
+  "configVersion": "uncalibrated-2026-12",
+  "decisionThreshold": 0.5,
+  "conformalBuckets": {
+    "av-normal": { "qhatReal": 0.7, "qhatFake": 0.4 },
+    "av-low": { "qhatReal": 0.7, "qhatFake": 0.4 },
+    "video-only-normal": { "qhatReal": 0.7, "qhatFake": 0.4 },
+    "video-only-low": { "qhatReal": 0.7, "qhatFake": 0.4 },
+    "audio-only-normal": { "qhatReal": 0.7, "qhatFake": 0.4 },
+    "audio-only-low": { "qhatReal": 0.7, "qhatFake": 0.4 }
+  },
+  "cases": [
+    {
+      "label": "av-rv-fa-regression",
+      "type": "FULL",
+      "videoProb": 0.05,
+      "audioProb": 0.96,
+      "expected": {
+        "basis": "AV",
+        "bucket": "AV_NORMAL",
+        "linearProb": 0.414,
+        "pFake": 0.962,
+        "states": { "pRvRa": 0.038, "pFvRa": 0.002, "pRvFa": 0.912, "pFvFa": 0.048 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.172 },
+        "fourState": { "verdict": "FAKE", "confidence": 0.924 }
+      }
+    },
+    {
+      "label": "av-fv-ra",
+      "type": "FULL",
+      "videoProb": 0.96,
+      "audioProb": 0.05,
+      "expected": {
+        "basis": "AV",
+        "bucket": "AV_NORMAL",
+        "linearProb": 0.596,
+        "pFake": 0.962,
+        "states": { "pRvRa": 0.038, "pFvRa": 0.912, "pRvFa": 0.002, "pFvFa": 0.048 },
+        "linearV1": { "verdict": "FAKE", "confidence": 0.192 },
+        "fourState": { "verdict": "FAKE", "confidence": 0.924 }
+      }
+    },
+    {
+      "label": "av-rv-ra",
+      "type": "FULL",
+      "videoProb": 0.1,
+      "audioProb": 0.1,
+      "expected": {
+        "basis": "AV",
+        "bucket": "AV_NORMAL",
+        "linearProb": 0.1,
+        "pFake": 0.19,
+        "states": { "pRvRa": 0.81, "pFvRa": 0.09, "pRvFa": 0.09, "pFvFa": 0.01 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.8 },
+        "fourState": { "verdict": "REAL", "confidence": 0.62 }
+      }
+    },
+    {
+      "label": "av-dual-weak",
+      "type": "FULL",
+      "videoProb": 0.3,
+      "audioProb": 0.3,
+      "expected": {
+        "basis": "AV",
+        "bucket": "AV_NORMAL",
+        "linearProb": 0.3,
+        "pFake": 0.51,
+        "states": { "pRvRa": 0.49, "pFvRa": 0.21, "pRvFa": 0.21, "pFvFa": 0.09 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.4 },
+        "fourState": { "verdict": "FAKE", "confidence": 0.02 }
+      }
+    },
+    {
+      "label": "video-only-boundary",
+      "type": "VIDEO",
+      "videoProb": 0.5,
+      "expected": {
+        "basis": "VIDEO_ONLY",
+        "bucket": "VIDEO_ONLY_NORMAL",
+        "linearProb": 0.5,
+        "pFake": 0.5,
+        "states": { "pRv": 0.5, "pFv": 0.5 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.0 },
+        "fourState": { "verdict": "REAL", "confidence": 0.0 }
+      }
+    },
+    {
+      "label": "audio-only-above-boundary",
+      "type": "AUDIO",
+      "audioProb": 0.5001,
+      "expected": {
+        "basis": "AUDIO_ONLY",
+        "bucket": "AUDIO_ONLY_NORMAL",
+        "linearProb": 0.5001,
+        "pFake": 0.5001,
+        "states": { "pRa": 0.4999, "pFa": 0.5001 },
+        "linearV1": { "verdict": "FAKE", "confidence": 0.0002 },
+        "fourState": { "verdict": "FAKE", "confidence": 0.0002 }
+      }
+    },
+    {
+      "label": "full-no-speech",
+      "type": "FULL",
+      "videoProb": 0.8,
+      "audioNotApplicable": "NO_SPEECH",
+      "expected": {
+        "basis": "VIDEO_ONLY",
+        "bucket": "VIDEO_ONLY_NORMAL",
+        "linearProb": 0.8,
+        "pFake": 0.8,
+        "states": { "pRv": 0.2, "pFv": 0.8 },
+        "linearV1": { "verdict": "FAKE", "confidence": 0.6 },
+        "fourState": { "verdict": "FAKE", "confidence": 0.6 }
+      }
+    },
+    {
+      "label": "video-face-not-found",
+      "type": "VIDEO",
+      "videoProb": 0.3,
+      "videoDetails": { "reliability": { "face_found": false } },
+      "expected": {
+        "basis": "VIDEO_ONLY",
+        "bucket": "VIDEO_ONLY_LOW",
+        "faceFound": false,
+        "linearProb": 0.3,
+        "pFake": 0.3,
+        "states": { "pRv": 0.7, "pFv": 0.3 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.4 },
+        "fourState": { "verdict": "REAL", "confidence": 0.4 }
+      }
+    },
+    {
+      "label": "conformal-both-labels",
+      "type": "FULL",
+      "videoProb": 0.6,
+      "audioProb": 0.2,
+      "conformal": true,
+      "expected": {
+        "basis": "AV",
+        "bucket": "AV_NORMAL",
+        "linearProb": 0.44,
+        "pFake": 0.68,
+        "states": { "pRvRa": 0.32, "pFvRa": 0.48, "pRvFa": 0.08, "pFvFa": 0.12 },
+        "linearV1": { "verdict": "REAL", "confidence": 0.12, "predictionSet": ["REAL"] },
+        "fourState": { "verdict": "UNCERTAIN", "confidence": 0.36, "predictionSet": ["REAL", "FAKE"] }
+      }
+    }
+  ]
+}
