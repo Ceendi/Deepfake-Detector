@@ -56,6 +56,7 @@ class ObservabilityConfigurationTest(unittest.TestCase):
             'FILE_SERVICE_BASE_URL': 'http://override:8081',
             'FILE_SERVICE_LOOKUP_TIMEOUT': '3s',
             'BACKPRESSURE_RETRY_AFTER_SECONDS': '6',
+            'FUSION_STRATEGY': 'linear-v1',
         }
         output = subprocess.check_output(
             ['docker', 'compose', '--env-file', str(ROOT / '.env.example'),
@@ -110,6 +111,15 @@ class ObservabilityConfigurationTest(unittest.TestCase):
                        for target in panel.get('targets', [])}
         for metric in ('files_purged_total', 'files_orphans_reclaimed_total'):
             self.assertIn('sum(increase(' + metric + '[1h]))', expressions)
+
+    def test_fusion_verdicts_are_visible_by_basis_with_uncertain_share(self):
+        dashboard = json.loads((ROOT / 'infra/grafana/dashboards/deepfake-business.json').read_text())
+        expressions = {target['expr'] for panel in dashboard['panels']
+                       for target in panel.get('targets', [])}
+        self.assertIn('sum by (basis, verdict) (increase(analysis_verdicts_total[1h]))', expressions)
+        # 0/0 would render NaN before the first completed analysis.
+        self.assertIn('sum(increase(analysis_verdicts_total{verdict="uncertain"}[1h]))'
+                      ' / (sum(increase(analysis_verdicts_total[1h])) > 0)', expressions)
 
     def test_native_prometheus_validation_and_alert_scenarios(self):
         service = resolved_compose()['services']['prometheus']

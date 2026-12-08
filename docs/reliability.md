@@ -437,8 +437,9 @@ Code: `AnalysisService.handleResult`, `AnalysisRepository`.
   only if the analysis is active, its type expects that source, and that source's probability is
   still `NULL`. A non-NULL probability is the durable acceptance marker. Concurrent writers block
   on the row lock and recheck the predicate, so exactly one result per source wins.
-- When all expected sources are accepted, a status CAS completes the analysis with
-  `0.6·video + 0.4·audio` (FAKE when > 0.5) in the same transaction.
+- When all expected sources are accepted, a status CAS completes the analysis with the
+  four-state fusion verdict (noisy-OR by default, FAKE when > 0.5; `FUSION_STRATEGY=linear-v1`
+  restores `0.6·video + 0.4·audio`) and its `fusion_details` in the same transaction.
 - A `FAILED` result fails the analysis only for an expected, still-unaccepted source. A failure
   arriving after that source succeeded cannot fail a FULL analysis.
 - Every terminal transition (complete, fail, cancel, DLQ, recovery) is a CAS on the status, so

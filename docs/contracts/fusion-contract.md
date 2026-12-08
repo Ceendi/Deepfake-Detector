@@ -11,10 +11,12 @@ This contract defines:
 2. the Orchestrator's **four-state fusion** of the accepted source scores and its REST view,
    `fusionDetails` (see [ADR-0002](../adr/0002-four-state-fusion.md)).
 
-The fusion runs in **shadow mode** by default (`fusion.strategy=linear-v1`): the verdict and
-confidence still come from the legacy `0.6·video + 0.4·audio` score, while the four-state result is
-computed and stored next to it. Conformal `UNCERTAIN` and the `av_sync` guard are implemented but
-disabled.
+Four-state fusion decides the verdict by default (`fusion.strategy=four-state`): with the
+uncalibrated defaults a two-source FULL analysis uses the noisy-OR `1 - (1 - p_v)(1 - p_a)`, and a
+single source keeps its own score. The legacy `0.6·video + 0.4·audio` score is still computed and
+stored next to it. Rollback needs no code change: `FUSION_STRATEGY=linear-v1` makes the legacy
+score decide again (shadow mode). Conformal `UNCERTAIN` and the `av_sync` guard are implemented
+but disabled.
 
 No queue, exchange, routing key, queue argument or broker permission changes. Detectors may
 start sending the evidence fields at any time; older Orchestrators ignore them.
@@ -159,8 +161,8 @@ single-source verdicts and confidences are identical to the legacy behaviour
 
 | `fusion.strategy` | Applied score `p` |
 |---|---|
-| `linear-v1` (default) | `linearProb`: `0.6·p_v + 0.4·p_a`, or the single source score |
-| `four-state` | `pFake` |
+| `four-state` (default) | `pFake` |
+| `linear-v1` (rollback, `FUSION_STRATEGY=linear-v1`) | `linearProb`: `0.6·p_v + 0.4·p_a`, or the single source score |
 
 Both scores are always stored. Then:
 
@@ -208,7 +210,7 @@ Probabilities and logits are rounded to 4 decimals; `linearProb` keeps the exact
 "fusionDetails": {
   "version": "fusion-4state-v1",
   "configVersion": "uncalibrated-2026-12",
-  "appliedStrategy": "LINEAR_V1",
+  "appliedStrategy": "FOUR_STATE",
   "basis": "AV",
   "inputs": { "videoLogit": -2.9444, "audioLogit": 3.1781, "logitSource": "PROB_FAKE" },
   "params": { "tVideo": 1.0, "tAudio": 1.0, "bVideo": 0.0, "bAudio": 0.0, "gamma": 0.0,

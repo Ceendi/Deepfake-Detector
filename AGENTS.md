@@ -140,7 +140,8 @@ Nie podnoś wersji bez potrzeby i nie przepisuj ich tutaj. Rzeczy nieoczywiste:
 - Zmiana kontraktu AMQP/REST, typu lub argumentów kolejek, progów niezawodności (timeouty, limity, retry).
 - Zmiana zachowania przy awarii zależności (fail-open/fail-closed).
 - Nowe zależności, podbicie wersji frameworków, zmiana profili compose.
-- Zmiana progów decyzyjnych lub wag agregacji (`0.6·video + 0.4·audio`, FAKE gdy > 0.5).
+- Zmiana progów decyzyjnych lub parametrów fuzji (`fusion.*`: czterostanowa fuzja noisy-OR, FAKE gdy > 0.5,
+  rollback `FUSION_STRATEGY=linear-v1` do `0.6·video + 0.4·audio`; `docs/contracts/fusion-contract.md`).
 
 **Nigdy**
 - Edytować istniejących migracji Flyway.

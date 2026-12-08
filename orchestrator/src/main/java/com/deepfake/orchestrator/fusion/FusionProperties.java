@@ -15,7 +15,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties("fusion")
 public record FusionProperties(
-        @DefaultValue("linear-v1") FusionStrategy strategy,
+        @DefaultValue("four-state") FusionStrategy strategy,
         @DefaultValue("uncalibrated-2026-12") String configVersion,
         @DefaultValue("0.5") BigDecimal decisionThreshold,
         @DefaultValue("1.0e-4") double probEpsilon,
@@ -40,7 +40,7 @@ public record FusionProperties(
     }
 
     public static FusionProperties defaults() {
-        return new FusionProperties(FusionStrategy.LINEAR_V1, "uncalibrated-2026-12", new BigDecimal("0.5"),
+        return new FusionProperties(FusionStrategy.FOUR_STATE, "uncalibrated-2026-12", new BigDecimal("0.5"),
                 1.0e-4, Modality.defaults(), Modality.defaults(), 0.0, Delta.zero(), Marginal.zero(),
                 Conformal.disabled(), Corroboration.disabled());
     }

@@ -179,7 +179,7 @@ class WorkerRedeliveryIntegrationTest {
         assertThat((BigDecimal) terminal.get("video_prob")).isEqualByComparingTo("0.8");
         assertThat((BigDecimal) terminal.get("audio_prob")).isEqualByComparingTo("0.4");
         assertThat(terminal.get("verdict")).isEqualTo("FAKE");
-        assertThat((BigDecimal) terminal.get("confidence")).isEqualByComparingTo("0.28");
+        assertThat((BigDecimal) terminal.get("confidence")).isEqualByComparingTo("0.76");
         assertThat(terminal.get("audio_details").toString())
                 .contains("audio-threshold-v1", "raw_prob_fake", "threshold_used");
 

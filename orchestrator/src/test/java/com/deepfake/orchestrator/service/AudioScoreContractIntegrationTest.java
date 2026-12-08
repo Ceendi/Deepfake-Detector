@@ -141,16 +141,19 @@ class AudioScoreContractIntegrationTest {
         audio.put("analysis_id", id.toString());
         Map<String, Object> result = (Map<String, Object>) audio.get("result");
         BigDecimal probability = decimal(result.get("prob_fake"));
+        // FULL pairs the audio with a clean video (0.0): noisy-OR 1 - (1 - 0)(1 - p) = p, so the fused
+        // decision keeps the audio threshold contract (0.5000 -> REAL, 0.5001 -> FAKE).
+        BigDecimal videoProbability = BigDecimal.ZERO;
         BigDecimal finalProbability = type == AnalysisType.FULL
-                ? new BigDecimal("0.5").multiply(new BigDecimal("0.6"))
-                    .add(probability.multiply(new BigDecimal("0.4")))
+                ? BigDecimal.ONE.subtract(BigDecimal.ONE.subtract(videoProbability)
+                    .multiply(BigDecimal.ONE.subtract(probability)))
                 : probability;
         if (type == AnalysisType.FULL) {
             publish(Map.of("analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
-                    "result", Map.of("prob_fake", 0.5)));
+                    "result", Map.of("prob_fake", 0.0)));
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
                 Analysis partial = repository.findById(id).orElseThrow();
-                assertThat(partial.getVideoProb()).isEqualByComparingTo("0.5");
+                assertThat(partial.getVideoProb()).isEqualByComparingTo(videoProbability);
                 assertThat(partial.getStatus()).isEqualTo(AnalysisStatus.PENDING);
             });
         }
@@ -269,7 +272,7 @@ class AudioScoreContractIntegrationTest {
         AnalysisResponse response = service.get(id, "audio-contract");
         assertThat(response.status()).isEqualTo(AnalysisStatus.COMPLETED);
         assertThat(response.audioProb()).isEqualByComparingTo("0.1");
-        assertThat(response.confidence()).isEqualByComparingTo("0.04"); // .6*.8 + .4*.1 = .52
+        assertThat(response.confidence()).isEqualByComparingTo("0.64"); // 1 - (1 - 0.8)*(1 - 0.1) = 0.82
         assertThat(response.verdict()).isEqualTo("FAKE");
     }
 
@@ -397,7 +400,7 @@ class AudioScoreContractIntegrationTest {
                 AnalysisResponse response = service.get(id, "audio-contract");
                 assertThat(response.status()).isEqualTo(AnalysisStatus.COMPLETED);
                 assertThat(response.audioProb()).isEqualByComparingTo("0.1");
-                assertThat(response.confidence()).isEqualByComparingTo("0.04");
+                assertThat(response.confidence()).isEqualByComparingTo("0.64");
             } else {
                 assertVideoOnly(id, reason);
             }

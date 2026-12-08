@@ -214,9 +214,11 @@ with `metadata.score_contract: "audio-threshold-v1"`. It is **not** a statistica
 calibrated probability. `FAKE` means `prob_fake > 0.5`; equality means `REAL`.
 Audio and video confidence on this scale is `2 * abs(prob_fake - 0.5)`.
 `confidence` and `verdict` are per-source and persisted in REST `details.audio` /
-`details.video`; the top-level result uses the existing `0.6 * video + 0.4 * audio`
-aggregation (or the only source for AUDIO/VIDEO). FULL need not agree with either
-source verdict when the other source is on the opposite side of the boundary.
+`details.video`; the top-level result uses four-state fusion, by default the noisy-OR
+`1 - (1 - video) * (1 - audio)` (or the only source for AUDIO/VIDEO), see the
+[fusion contract](./fusion-contract.md). `FUSION_STRATEGY=linear-v1` restores the legacy
+`0.6 * video + 0.4 * audio` aggregation. FULL need not agree with either source verdict
+when the sources conflict.
 
 For audio, `metadata.raw_prob_fake` retains the unrounded pooled model score and
 `metadata.threshold_used` retains the effective model threshold (default fast:
@@ -384,8 +386,9 @@ Contract:
   `FAILED` are ignored. Conditional updates check the analysis type, active status and
   a NULL source probability in the same transaction. A success owns probability and
   details together; later success or failure deliveries from that source cannot replace
-  them. An accepted `FAILED` still fails the whole analysis. FULL keeps weights 0.6 video
-  / 0.4 audio and the [PR04 audio contract](audio-score-contract.md).
+  them. An accepted `FAILED` still fails the whole analysis. FULL fuses both scores with
+  [four-state fusion](fusion-contract.md) (noisy-OR by default; `FUSION_STRATEGY=linear-v1`
+  restores 0.6 video / 0.4 audio) and keeps the [PR04 audio contract](audio-score-contract.md).
 - **Idempotency:** `dedup:{analysis_id}:{source}` in Redis is an optional early-exit hint,
   set only after an accepted result commits. PostgreSQL remains the correctness authority
   when the marker expires, is lost, or Redis is unavailable. Rollback leaves the source

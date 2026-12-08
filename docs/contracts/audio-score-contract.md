@@ -40,9 +40,11 @@ AUDIO aggregation and persistence.
 - `confidence`: `round(2 * abs(prob_fake - 0.5), 4)`, computed from the published
   score. Zero at the boundary, one at either endpoint; a decision margin, not
   an empirical chance that the verdict is correct. AUDIO source and aggregate
-  confidence agree. FULL keeps `0.6*videoProb + 0.4*audioProb`, its strict `>0.5`
-  decision, and `2*abs(aggregate-0.5)` confidence stored at four decimal places
-  by PostgreSQL. FULL can differ from either source when evidence conflicts.
+  confidence agree. FULL fuses with the noisy-OR `1-(1-videoProb)*(1-audioProb)`
+  ([fusion contract](fusion-contract.md); `FUSION_STRATEGY=linear-v1` restores
+  `0.6*videoProb + 0.4*audioProb`), keeps the strict `>0.5` decision, and
+  `2*abs(aggregate-0.5)` confidence stored at four decimal places by PostgreSQL.
+  FULL can differ from either source when evidence conflicts.
 - `metadata.raw_prob_fake`: unrounded mean of the highest
   `max(1, floor(number_of_speech_windows * 0.3))` raw window scores. Pool raw
   scores before mapping; the mapped segment mean is not the overall score.

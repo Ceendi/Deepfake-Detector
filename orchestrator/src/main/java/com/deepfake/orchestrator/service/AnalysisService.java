@@ -427,12 +427,14 @@ public class AnalysisService {
         }
 
         // Only explicit FULL audio inapplicability may complete without audio; fusion then marginalizes it.
-        FusionResult fused = fusion.fuse(FusionInput.of(a));
+        FusionInput input = FusionInput.of(a);
+        FusionResult fused = fusion.fuse(input);
 
         // CAS completion: only the winner runs onTerminal, so a concurrent cancel can't double-release.
         if (repository.complete(id, AnalysisStatus.COMPLETED, fused.verdict().name(), fused.confidence(),
                 fused.details(), ACTIVE, Instant.now()) == 1) {
             onTerminal(id);
+            afterCommit(() -> metrics.verdict(fused.verdict(), input.basis()));
         }
     }
 

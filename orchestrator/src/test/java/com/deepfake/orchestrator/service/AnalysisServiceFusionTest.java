@@ -3,6 +3,7 @@ package com.deepfake.orchestrator.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,14 +22,20 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.deepfake.orchestrator.cache.AnalysisCache;
 import com.deepfake.orchestrator.entity.Analysis;
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.entity.AudioApplicability;
+import com.deepfake.orchestrator.fusion.FusionBasis;
 import com.deepfake.orchestrator.fusion.FusionProperties;
 import com.deepfake.orchestrator.fusion.FusionService;
+import com.deepfake.orchestrator.fusion.FusionStrategy;
+import com.deepfake.orchestrator.fusion.Verdict;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.redis.OptionalRedisOperations;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
@@ -36,8 +43,9 @@ import com.deepfake.orchestrator.repository.AnalysisTaskOutboxRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
 
 /**
- * Shadow mode: the terminal CAS keeps the legacy linear verdict while persisting both scores in
- * fusionDetails within the same statement (docs/contracts/fusion-contract.md).
+ * Four-state fusion decides FULL verdicts by default; {@code FUSION_STRATEGY=linear-v1} rolls back to the
+ * legacy weighted average. Both scores are persisted in fusionDetails within the terminal CAS
+ * (docs/contracts/fusion-contract.md).
  */
 @ExtendWith(MockitoExtension.class)
 class AnalysisServiceFusionTest {
@@ -60,17 +68,27 @@ class AnalysisServiceFusionTest {
     private final UUID id = UUID.randomUUID();
 
     @Test
-    void rvFaKeepsLinearVerdictAndRecordsFourStateScore() {
-        Analysis a = Analysis.builder().id(id).userId("alice").type(AnalysisType.FULL)
-                .status(AnalysisStatus.PROCESSING).videoProb(new BigDecimal("0.0500"))
-                .audioProb(new BigDecimal("0.9600")).createdAt(java.time.Instant.now()).build();
-        when(repository.writeAudioProb(eq(id), any(), any(), any(), any())).thenReturn(1);
-        when(repository.findById(id)).thenReturn(Optional.of(a));
-        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any()))
-                .thenReturn(1);
+    void rvFaIsFakeUnderFourStateDefault() {
+        stubRvFaCompletion();
 
-        service.handleResult(Map.of("analysis_id", id.toString(), "source", "audio", "status", "COMPLETED",
-                "result", Map.of("prob_fake", "0.96")));
+        service.handleResult(rvFaAudioResult());
+
+        verify(repository).complete(eq(id), eq(AnalysisStatus.COMPLETED), eq("FAKE"),
+                eq(new BigDecimal("0.9240")), fusionCaptor.capture(), any(), any());
+        Map<String, Object> details = fusionCaptor.getValue();
+        assertThat(details).containsEntry("appliedStrategy", "FOUR_STATE").containsEntry("basis", "AV");
+        assertThat((BigDecimal) details.get("pFake")).isEqualByComparingTo("0.962");
+        assertThat((BigDecimal) details.get("linearProb")).isEqualByComparingTo("0.414");
+    }
+
+    // Rollback is configuration only: FUSION_STRATEGY=linear-v1 restores 0.6 video + 0.4 audio.
+    @Test
+    void linearV1RollbackKeepsLegacyVerdictAndRecordsFourStateScore() {
+        ReflectionTestUtils.setField(service, "fusion",
+                new FusionService(FusionProperties.defaults().withStrategy(FusionStrategy.LINEAR_V1)));
+        stubRvFaCompletion();
+
+        service.handleResult(rvFaAudioResult());
 
         verify(repository).complete(eq(id), eq(AnalysisStatus.COMPLETED), eq("REAL"),
                 eq(new BigDecimal("0.17200")), fusionCaptor.capture(), any(), any());
@@ -78,6 +96,37 @@ class AnalysisServiceFusionTest {
         assertThat(details).containsEntry("appliedStrategy", "LINEAR_V1").containsEntry("basis", "AV");
         assertThat((BigDecimal) details.get("pFake")).isEqualByComparingTo("0.962");
         assertThat((BigDecimal) details.get("linearProb")).isEqualByComparingTo("0.414");
+    }
+
+    // analysis_verdicts_total records the fused verdict and basis, and only after the transaction commits.
+    @Test
+    void verdictMetricCountsCommittedVerdictAfterCommit() {
+        Analysis committed = rvFa().status(AnalysisStatus.COMPLETED).verdict("FAKE")
+                .fusionDetails(Map.of("basis", "AV")).build();
+        stubRvFaCompletion(committed);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.handleResult(rvFaAudioResult());
+            verify(metrics, never()).verdict(any(), any());
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(metrics).verdict(Verdict.FAKE, FusionBasis.AV);
+    }
+
+    @Test
+    void verdictMetricIsSkippedWhenCompletionCasLoses() {
+        when(repository.writeAudioProb(eq(id), any(), any(), any(), any())).thenReturn(1);
+        when(repository.findById(id)).thenReturn(Optional.of(rvFa().build()));
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any()))
+                .thenReturn(0);
+
+        service.handleResult(rvFaAudioResult());
+
+        verify(metrics, never()).verdict(any(), any());
     }
 
     @Test
@@ -96,8 +145,32 @@ class AnalysisServiceFusionTest {
 
         verify(repository).complete(eq(id), eq(AnalysisStatus.COMPLETED), eq("FAKE"),
                 eq(new BigDecimal("0.6000")), fusionCaptor.capture(), any(), any());
+        verify(metrics).verdict(Verdict.FAKE, FusionBasis.VIDEO_ONLY);
         assertThat(fusionCaptor.getValue()).containsEntry("basis", "VIDEO_ONLY");
         assertThat(((Map<?, ?>) fusionCaptor.getValue().get("conformal")).get("bucket"))
                 .isEqualTo("VIDEO_ONLY_NORMAL");
+    }
+
+    private Analysis.AnalysisBuilder rvFa() {
+        return Analysis.builder().id(id).userId("alice").type(AnalysisType.FULL)
+                .status(AnalysisStatus.PROCESSING).videoProb(new BigDecimal("0.0500"))
+                .audioProb(new BigDecimal("0.9600")).createdAt(java.time.Instant.now());
+    }
+
+    private void stubRvFaCompletion() {
+        stubRvFaCompletion(rvFa().build());
+    }
+
+    // First read feeds fusion; the second is onTerminal's re-read of the committed row.
+    private void stubRvFaCompletion(Analysis committed) {
+        when(repository.writeAudioProb(eq(id), any(), any(), any(), any())).thenReturn(1);
+        when(repository.findById(id)).thenReturn(Optional.of(rvFa().build()), Optional.of(committed));
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any()))
+                .thenReturn(1);
+    }
+
+    private Map<String, Object> rvFaAudioResult() {
+        return Map.of("analysis_id", id.toString(), "source", "audio", "status", "COMPLETED",
+                "result", Map.of("prob_fake", "0.96"));
     }
 }

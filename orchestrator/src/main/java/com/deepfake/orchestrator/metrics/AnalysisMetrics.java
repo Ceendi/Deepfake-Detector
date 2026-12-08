@@ -1,12 +1,15 @@
 package com.deepfake.orchestrator.metrics;
 
 import java.time.Duration;
+import java.util.Locale;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
+import com.deepfake.orchestrator.fusion.FusionBasis;
+import com.deepfake.orchestrator.fusion.Verdict;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
 
 import io.micrometer.core.instrument.Counter;
@@ -44,6 +47,11 @@ public class AnalysisMetrics {
                 deletedCounter(status);
             }
         }
+        for (Verdict verdict : Verdict.values()) {
+            for (FusionBasis basis : FusionBasis.values()) {
+                verdictCounter(verdict, basis);
+            }
+        }
         cacheCounter(true);
         cacheCounter(false);
     }
@@ -51,6 +59,11 @@ public class AnalysisMetrics {
     /** One terminal transition (COMPLETED/FAILED/CANCELLED) of a given type. */
     public void terminal(AnalysisStatus status, AnalysisType type) {
         terminalCounter(status, type).increment();
+    }
+
+    /** One committed COMPLETED verdict, tagged by the modalities that produced it (fusion basis). */
+    public void verdict(Verdict verdict, FusionBasis basis) {
+        verdictCounter(verdict, basis).increment();
     }
 
     /** One analysis permanently deleted by its owner, tagged by the terminal status it carried. */
@@ -80,6 +93,11 @@ public class AnalysisMetrics {
     private Counter terminalCounter(AnalysisStatus status, AnalysisType type) {
         return registry.counter("analyses.total", "status", status.name().toLowerCase(),
                 "type", type.name().toLowerCase());
+    }
+
+    private Counter verdictCounter(Verdict verdict, FusionBasis basis) {
+        return registry.counter("analysis.verdicts", "verdict", verdict.name().toLowerCase(Locale.ROOT),
+                "basis", basis.name().toLowerCase(Locale.ROOT));
     }
 
     private Counter deletedCounter(AnalysisStatus status) {
