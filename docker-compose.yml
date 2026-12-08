@@ -164,7 +164,7 @@ services:
     networks: [deepfake]
 
   rabbitmq:
-    image: rabbitmq:4.3.8-management-alpine
+    image: rabbitmq:4.4.1-management-alpine
     # The node's data directory follows its hostname; recreation must keep the same identity.
     hostname: ${RABBITMQ_HOSTNAME:-rabbitmq}
     profiles: ["core"]
@@ -352,7 +352,7 @@ services:
   seaweedfs-bucket-init:
     # Phase 2 (post-healthy): creates the required buckets via S3 API using
     # the admin identity. Runs once after seaweedfs is healthy.
-    image: amazon/aws-cli:2.42.3
+    image: amazon/aws-cli:2.42.4
     profiles: ["core"]
     security_opt: *default-security
     cap_drop: [ALL]
@@ -896,7 +896,7 @@ services:
     networks: [deepfake]
 
   grafana:
-    image: grafana/grafana:13.2.7
+    image: grafana/grafana:13.3.2
     profiles: ["monitoring"]
     restart: unless-stopped
     <<: *readonly-runtime

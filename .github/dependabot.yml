@@ -59,6 +59,10 @@ updates:
     directory: /frontend
     patterns: ["*"]
     multi-ecosystem-group: weekly
+    # The build stage follows the Node major CI tests on (setup-node); move both together.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: pip
     directories:
@@ -81,6 +85,9 @@ updates:
     ignore:
       - dependency-name: "maven"
       - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]
+      # A Postgres major needs a dump/restore of existing data volumes and the Testcontainers pins.
+      - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker

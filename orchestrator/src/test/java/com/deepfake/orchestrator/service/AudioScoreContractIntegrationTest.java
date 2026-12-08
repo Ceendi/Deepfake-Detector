@@ -89,7 +89,7 @@ class AudioScoreContractIntegrationTest {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine3.24")
             .withNetwork(NETWORK);
     @Container
-    static final GenericContainer<?> rabbit = new GenericContainer<>("rabbitmq:4.3.8-management-alpine")
+    static final GenericContainer<?> rabbit = new GenericContainer<>("rabbitmq:4.4.1-management-alpine")
             .withNetwork(NETWORK).withEnv("RABBITMQ_DEFAULT_USER", "test")
             .withEnv("RABBITMQ_DEFAULT_PASS", "test").withExposedPorts(5672)
             .waitingFor(Wait.forLogMessage(".*Server startup complete.*", 1));
