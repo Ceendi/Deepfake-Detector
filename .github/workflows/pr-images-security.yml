@@ -1,0 +1,347 @@
+name: PR images and security
+
+# Pull-request image build, security scan and detector verification pipeline.
+# Builds and scans each changed custom image once from this commit's sources (never GHCR),
+# verifies detector compatibility and pinned models, scans upstream images when compose or
+# security configuration changes, and emits the required images-ok and security-ok gates.
+on:
+  pull_request:
+
+# Workflow-level: deny all by default. Each job declares its own.
+permissions: {}
+
+concurrency:
+  group: pr-images-security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Select images for changed files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      non_detectors: ${{ steps.scope.outputs.non_detectors }}
+      has_non_detectors: ${{ steps.scope.outputs.has_non_detectors }}
+      detectors: ${{ steps.scope.outputs.detectors }}
+      has_detectors: ${{ steps.scope.outputs.has_detectors }}
+      upstream: ${{ steps.scope.outputs.upstream }}
+      config_and_sbom: ${{ steps.scope.outputs.config_and_sbom }}
+      trivy_day: ${{ steps.scope.outputs.trivy_day }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=""
+          if ! files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
+            files=""
+          fi
+          printf '%s\n' "$files" | python3 infra/ci/workflow_scope.py --pr-images | tee -a "$GITHUB_OUTPUT"
+
+  custom-images:
+    name: Build and scan custom images
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.has_non_detectors != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Generate Bake plan for changed images
+        id: plan
+        env:
+          SERVICES_JSON: ${{ needs.changes.outputs.non_detectors || '["gateway","eureka-server","orchestrator","file-service","frontend","keycloak","postgres","keycloak-config-cli","alloy"]' }}
+        run: |
+          mapfile -t services < <(python3 -c 'import json, os; print("\n".join(json.loads(os.environ["SERVICES_JSON"])))')
+          python3 infra/ci/bake_plan.py --tag ci-local --output bake.json "${services[@]}"
+          needs_java_db=$(python3 -c 'import json, os; java={"gateway","eureka-server","orchestrator","file-service","keycloak","keycloak-config-cli"}; print("true" if any(s in java for s in json.loads(os.environ["SERVICES_JSON"])) else "false")')
+          echo "needs_java_db=$needs_java_db" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Read-only GHA build cache on PRs; ci-local tags ensure Compose/Trivy never pull GHCR.
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: bake.json
+          load: true
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.75.0
+          cache: true
+
+      - name: Cache Trivy vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache/db
+          key: trivy-vuln-db-v0.75.0-${{ needs.changes.outputs.trivy_day || 'fallback' }}
+          restore-keys: trivy-vuln-db-v0.75.0-
+
+      - name: Cache Trivy Java DB
+        if: steps.plan.outputs.needs_java_db == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache/java-db
+          key: trivy-java-db-v0.75.0-${{ needs.changes.outputs.trivy_day || 'fallback' }}
+          restore-keys: trivy-java-db-v0.75.0-
+
+      - name: Scan built images once and enforce vulnerability gate
+        env:
+          SERVICES_JSON: ${{ needs.changes.outputs.non_detectors || '["gateway","eureka-server","orchestrator","file-service","frontend","keycloak","postgres","keycloak-config-cli","alloy"]' }}
+        run: |
+          mapfile -t services < <(python3 -c 'import json, os; print("\n".join(json.loads(os.environ["SERVICES_JSON"])))')
+          python3 infra/ci/scan_images.py built --tag ci-local \
+            --out-dir trivy-out --workers 4 "${services[@]}"
+
+      - name: Publish full scan artifacts
+        if: always() && hashFiles('trivy-out/json/*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-custom-images
+          path: trivy-out/json/
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload SARIF to Code Scanning
+        # Fork PRs get a read-only GITHUB_TOKEN (security-events: write is denied); the gate above
+        # still runs on fork PRs, only the Code Scanning upload is skipped.
+        if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('trivy-out/sarif/*.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-out/sarif
+
+  detector-image:
+    name: Detector image (${{ matrix.service }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.has_detectors != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.changes.outputs.has_detectors == 'false' && '["audio-detector"]' || (needs.changes.outputs.detectors || '["audio-detector","video-detector"]')) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Generate Bake plan for detector image
+        run: python3 infra/ci/bake_plan.py --tag ci-local --output bake.json "$SERVICE"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: bake.json
+          load: true
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.75.0
+          cache: true
+
+      - name: Cache Trivy vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache/db
+          key: trivy-vuln-db-v0.75.0-${{ needs.changes.outputs.trivy_day || 'fallback' }}
+          restore-keys: trivy-vuln-db-v0.75.0-
+
+      - name: Cache pinned detector models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: models-${{ matrix.service }}-${{ hashFiles(format('{0}/models.toml', matrix.service)) }}
+
+      - name: Scan detector image, smoke pinned models and verify offline compatibility
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/ceendi/deepfake-detector/${SERVICE}:ci-local"
+          DETECTOR="${SERVICE%-detector}"
+
+          # Overlap Trivy + pinned model smoke with the offline compatibility suite on the 4-vCPU runner.
+          (
+            set +e
+            python3 infra/ci/scan_images.py built --tag ci-local \
+              --out-dir trivy-out --workers 1 --fail-on-fixed-high "$SERVICE"
+            trivy_rc=$?
+
+            mkdir -p models
+            sudo chown -R "$(docker run --rm --entrypoint id "$IMAGE" -u)" models
+            docker run --rm -e PYTHONPATH=/app -v "$PWD/models:/models" \
+              -v "$PWD/infra/ci:/smoke:ro" "$IMAGE" python /smoke/model_smoke.py "$DETECTOR"
+            smoke_rc=$?
+
+            if [[ $trivy_rc -ne 0 || $smoke_rc -ne 0 ]]; then
+              echo "Track A failed (trivy_rc=$trivy_rc, smoke_rc=$smoke_rc)"
+              exit 1
+            fi
+          ) > /tmp/detector-track-a.log 2>&1 &
+          pid_a=$!
+
+          set +e
+          scripts/check-detector-image.sh "$SERVICE" "$IMAGE"
+          rc_b=$?
+          wait "$pid_a"
+          rc_a=$?
+          set -e
+
+          echo "::group::Trivy scan and pinned model smoke ($SERVICE)"
+          cat /tmp/detector-track-a.log
+          echo "::endgroup::"
+
+          if [[ $rc_a -ne 0 || $rc_b -ne 0 ]]; then
+            echo "::error::Detector verification failed for $SERVICE (trivy+model_smoke=$rc_a, check-detector-image=$rc_b)"
+            exit 1
+          fi
+
+      - name: Publish full scan artifact
+        if: always() && hashFiles('trivy-out/json/*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-${{ matrix.service }}
+          path: trivy-out/json/
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload SARIF to Code Scanning
+        if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('trivy-out/sarif/*.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-out/sarif
+
+  upstream-images:
+    name: Scan upstream compose images
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.upstream != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.75.0
+          cache: true
+
+      - name: Cache Trivy vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache/db
+          key: trivy-vuln-db-v0.75.0-${{ needs.changes.outputs.trivy_day || 'fallback' }}
+          restore-keys: trivy-vuln-db-v0.75.0-
+
+      - name: Scan upstream images from their registries in parallel
+        run: |
+          python3 infra/ci/scan_images.py upstream \
+            --out-dir trivy-out --workers 4
+
+      - name: Publish full scan artifacts
+        if: always() && hashFiles('trivy-out/json/*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-upstream-images
+          path: trivy-out/json/
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload SARIF to Code Scanning
+        if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('trivy-out/sarif/*.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-out/sarif
+
+  config-and-sbom:
+    name: Scan config and generate SBOM
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.config_and_sbom != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.75.0
+          cache: true
+
+      - name: Trivy config scan (JSON, table and SARIF)
+        run: |
+          trivy config --format json --output trivy-config.json \
+            --severity HIGH,CRITICAL --exit-code 0 .
+          trivy convert --format table trivy-config.json
+          trivy convert --format sarif --output trivy-config.sarif trivy-config.json
+
+      - name: Upload config SARIF to Code Scanning
+        if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('trivy-config.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          overwrite: true
+          retention-days: 90
+
+  images-ok:
+    name: images-ok
+    if: always()
+    needs: [changes, custom-images, detector-image, upstream-images, config-and-sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 infra/ci/check_jobs.py <<< "$NEEDS"
+
+  security-ok:
+    name: security-ok
+    if: always()
+    needs: [changes, custom-images, detector-image, upstream-images, config-and-sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: infra/ci
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 infra/ci/check_jobs.py <<< "$NEEDS"

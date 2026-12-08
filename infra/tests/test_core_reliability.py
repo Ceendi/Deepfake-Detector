@@ -6,6 +6,7 @@ Only disposable projects, volumes and loopback ports are used; no developer .env
 
 import base64
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -17,7 +18,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request
 
-from test_discovery import HTTP, ROOT, available_test_ports, command, resolved_compose
+from test_discovery import (
+    HTTP, ROOT, apply_prebuilt_images, available_test_ports, command, fast_prometheus_config,
+    resolved_compose, tune_disposable_services, tune_ephemeral_postgres, tune_fast_discovery,
+)
+
+CORE_GROUP = os.environ.get('CORE_RELIABILITY_GROUP', 'all')
+SCALING_SERVICES = (
+    'postgres', 'seaweedfs-init', 'seaweedfs', 'seaweedfs-bucket-init',
+    'eureka-server', 'file-service',
+)
 
 JAVA_LIMITS = {
     'eureka-server': 512 * 1024**2,
@@ -130,16 +140,25 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
         cls.project = 'core-reliability-' + uuid.uuid4().hex[:12]
         cls.compose_file = Path(cls.directory.name) / 'compose.json'
         config = resolved_compose()
-        services = {
-            name: service for name, service in config['services'].items()
-            if 'core' in service.get('profiles', [])
-        }
+        if CORE_GROUP == 'scaling':
+            services = {name: config['services'][name] for name in SCALING_SERVICES}
+            for service in services.values():
+                service.pop('profiles', None)
+        else:
+            services = {
+                name: service for name, service in config['services'].items()
+                if 'core' in service.get('profiles', [])
+            }
         services['prometheus'] = config['services']['prometheus']
         services['prometheus'].pop('profiles', None)
-        gateway_port, broker_port, prometheus_port, orchestrator_port = available_test_ports(4)
-        exposed = {'gateway': (8080, gateway_port), 'rabbitmq': (15672, broker_port),
-                   'prometheus': (9090, prometheus_port),
-                   'orchestrator': (8082, orchestrator_port)}
+        if CORE_GROUP == 'scaling':
+            (prometheus_port,) = available_test_ports(1)
+            exposed = {'prometheus': (9090, prometheus_port)}
+        else:
+            gateway_port, broker_port, prometheus_port, orchestrator_port = available_test_ports(4)
+            exposed = {'gateway': (8080, gateway_port), 'rabbitmq': (15672, broker_port),
+                       'prometheus': (9090, prometheus_port),
+                       'orchestrator': (8082, orchestrator_port)}
         for name, service in services.items():
             service.pop('ports', None)
             if name in exposed:
@@ -147,40 +166,71 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
                 service['ports'] = [{'target': target, 'published': str(published),
                                      'host_ip': '127.0.0.1'}]
             if name in JAVA_LIMITS:
-                service['image'] = cls.project + '-' + name
                 service['environment']['OTEL_TRACING_EXPORT_ENABLED'] = 'false'
-        services['file-service']['deploy']['replicas'] = 2
-        config = {
-            'name': cls.project, 'services': services,
-            'volumes': {name: {'name': cls.project + '-' + name} for name in (
+        build_args = apply_prebuilt_images(
+            services,
+            local_retag=[(name, cls.project + '-' + name) for name in JAVA_LIMITS if name in services],
+        )
+        tune_fast_discovery(services)
+        fast_prometheus_config(services, cls.directory.name)
+        dropped_volumes = (
+            tune_ephemeral_postgres(services, ('postgres',)) if CORE_GROUP == 'scaling' else set()
+        )
+        if 'orchestrator' in services:
+            services['orchestrator']['environment'].update({
+                'AMQP_RECOVERY_DELAY': '1s',
+                'AMQP_MAX_RECOVERY_DELAY': '2s',
+            })
+        tune_disposable_services(
+            services,
+            lift_cpu=(
+                'seaweedfs-init', 'seaweedfs-bucket-init', 'seaweedfs', 'rabbitmq-init',
+                'rabbitmq', 'redis', 'postgres', 'file-service',
+            ),
+            healthcheck_interval={'*': '1s', 'rabbitmq': '2s'},
+        )
+        services['file-service']['deploy']['replicas'] = 1 if CORE_GROUP == 'main' else 2
+        volume_names = (
+            ('pgdata', 'seaweeddata', 'seaweedconfig', 'prometheus-data')
+            if CORE_GROUP == 'scaling' else (
                 'pgdata', 'redisdata', 'rabbitmqdata', 'seaweeddata',
                 'seaweedconfig', 'prometheus-data',
-            )},
+            )
+        )
+        config = {
+            'name': cls.project, 'services': services,
+            'volumes': {
+                name: {'name': cls.project + '-' + name}
+                for name in volume_names if name not in dropped_volumes
+            },
             'networks': {'deepfake': {'name': cls.project + '-network'}},
         }
         cls.compose_file.write_text(json.dumps(config))
-        cls.addClassCleanup(cls.compose, 'down', '--volumes', '--remove-orphans')
-        print(f'Starting fresh core volumes in {cls.project}', flush=True)
+        cls.addClassCleanup(cls.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
+        print(f'Starting fresh core volumes in {cls.project} (group={CORE_GROUP})', flush=True)
         try:
-            cls.compose('up', '-d', '--build', '--wait', '--wait-timeout', '300')
+            cls.compose('up', '-d', *build_args, '--wait', '--wait-timeout', '300')
         except subprocess.CalledProcessError as error:
             print(cls.compose('logs', '--tail', '50'), flush=True)
             raise RuntimeError(f'Fresh core startup failed:\n{error.stdout}') from error
-        cls.broker_url = f'http://127.0.0.1:{broker_port}'
         cls.prometheus_url = f'http://127.0.0.1:{prometheus_port}'
-        cls.orchestrator_url = f'http://127.0.0.1:{orchestrator_port}'
-        cls.gateway_url = f'http://127.0.0.1:{gateway_port}'
-        environment = services['rabbitmq']['environment']
-        cls.broker_authorization = 'Basic ' + base64.b64encode(
-            (environment['RABBITMQ_DEFAULT_USER'] + ':'
-             + environment['RABBITMQ_DEFAULT_PASS']).encode(),
-        ).decode()
+        if CORE_GROUP != 'scaling':
+            cls.broker_url = f'http://127.0.0.1:{broker_port}'
+            cls.orchestrator_url = f'http://127.0.0.1:{orchestrator_port}'
+            cls.gateway_url = f'http://127.0.0.1:{gateway_port}'
+            environment = services['rabbitmq']['environment']
+            cls.broker_authorization = 'Basic ' + base64.b64encode(
+                (environment['RABBITMQ_DEFAULT_USER'] + ':'
+                 + environment['RABBITMQ_DEFAULT_PASS']).encode(),
+            ).decode()
 
     def tearDown(self):
         result = self._outcome.result
         if any(test is self for test, _ in result.failures + result.errors):
-            print(self.compose('logs', '--tail', '50', 'orchestrator', 'rabbitmq',
-                               'file-service', 'prometheus'), flush=True)
+            services = ('file-service', 'prometheus') if CORE_GROUP == 'scaling' else (
+                'orchestrator', 'rabbitmq', 'file-service', 'prometheus',
+            )
+            print(self.compose('logs', '--tail', '50', *services), flush=True)
 
     def request(self, base, path, payload=None, method=None, headers=None):
         data = None if payload is None else json.dumps(payload).encode()
@@ -338,7 +388,7 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
                 last_error = error
                 if isinstance(error, HTTPError):
                     error.close()
-                time.sleep(1)
+                time.sleep(0.5)
         self.fail(f'Core reliability check timed out: {last_error}')
 
     def containers(self, service):
@@ -368,6 +418,29 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
                     self.assertLessEqual(heap, limit * 0.75)
                     print(f'{name}: max heap {heap // 1024**2} MiB / '
                           f'container {limit // 1024**2} MiB', flush=True)
+
+    def test_java_aot_cache_loads_under_container_limits(self):
+        for name in JAVA_LIMITS:
+            container = self.containers(name)[0]
+            with self.subTest(service=name):
+                self.assertEqual('444', command('docker', 'exec', container['Id'],
+                                                'stat', '-c', '%a', '/app/app.aot'))
+                maps = command('docker', 'exec', container['Id'], 'grep', 'app.aot', '/proc/1/maps')
+                # Training runs as root at build time; leftovers in /tmp break services without a tmpfs.
+                self.assertEqual('', command('docker', 'exec', container['Id'],
+                                             'find', '/tmp', '-mindepth', '1', '-user', 'root'))
+                self.assertIn('/app/app.aot', maps)
+                output = command('docker', 'exec', container['Id'],
+                                 'java', '-XX:AOTCache=app.aot', '-Xlog:aot,aot+codecache*=info',
+                                 '-cp', 'app.jar', '-version')
+                self.assertIn('Opened AOT cache app.aot.', output)
+                self.assertIn('Using AOT-linked classes: true', output)
+                self.assertNotIn('Unable to use AOT Code Cache', output)
+                self.assertNotIn('Unable to map shared spaces', output)
+                for line in output.splitlines():
+                    if any(key in line for key in ('Opened AOT cache', 'AOT code entries',
+                                                   'Using AOT-linked', 'Early stubs')):
+                        print(f'{name}: {line}', flush=True)
 
     def test_broker_and_redis_apply_the_configured_memory_budgets(self):
         memory = self.compose('exec', '-T', 'rabbitmq', 'rabbitmqctl', 'eval',
@@ -523,6 +596,24 @@ class CoreReliabilityIntegrationTest(unittest.TestCase):
         self.eventually(lambda: self.assertEqual(
             200, self.request(self.orchestrator_url, '/actuator/health/readiness')[0],
         ))
+
+
+def load_tests(loader, tests, pattern):
+    if CORE_GROUP == 'all':
+        return tests
+    suite = unittest.TestSuite()
+    if CORE_GROUP == 'scaling':
+        suite.addTest(CoreReliabilityIntegrationTest(
+            'test_prometheus_scrapes_every_replica_and_refreshes_after_scaling',
+        ))
+        return suite
+    if CORE_GROUP == 'main':
+        suite.addTests(loader.loadTestsFromTestCase(CoreReliabilityConfigurationTest))
+        for name in loader.getTestCaseNames(CoreReliabilityIntegrationTest):
+            if name != 'test_prometheus_scrapes_every_replica_and_refreshes_after_scaling':
+                suite.addTest(CoreReliabilityIntegrationTest(name))
+        return suite
+    raise ValueError(f'Unknown CORE_RELIABILITY_GROUP: {CORE_GROUP!r}')
 
 
 if __name__ == '__main__':

@@ -19,23 +19,97 @@ def jobs(name):
 
 class CiGatesTest(unittest.TestCase):
     def test_every_workflow_gate_waits_for_every_job_and_rejects_failure_or_cancel(self):
-        for workflow, gate in (('ci', 'ci-ok'), ('e2e', 'e2e-ok'),
-                               ('infra-smoke', 'infra-ok'), ('security-scan', 'security-ok'),
-                               ('build-push', 'images-ok')):
-            with self.subTest(workflow=workflow):
-                blocks = jobs(workflow)
-                self.assertIn(gate, blocks)
-                block = blocks[gate]
-                self.assertIn('if: always()', block)
-                needs = re.search(r'needs: \[([^\]]+)\]', block).group(1)
-                self.assertEqual(set(blocks) - {gate}, set(needs.replace(' ', '').split(',')))
-                self.assertIn('toJSON(needs)', block)
-                self.assertIn('infra/ci/check_jobs.py', block)
+        workflow_gates = (
+            ('ci', ('ci-ok',)),
+            ('e2e', ('e2e-ok',)),
+            ('infra-smoke', ('infra-ok',)),
+            ('security-scan', ('security-ok',)),
+            ('build-push', ('images-ok',)),
+            ('pr-images-security', ('images-ok', 'security-ok')),
+        )
+        for workflow, gates in workflow_gates:
+            blocks = jobs(workflow)
+            for gate in gates:
+                with self.subTest(workflow=workflow, gate=gate):
+                    self.assertIn(gate, blocks)
+                    block = blocks[gate]
+                    self.assertIn('if: always()', block)
+                    needs = re.search(r'needs: \[([^\]]+)\]', block).group(1)
+                    self.assertEqual(set(blocks) - set(gates), set(needs.replace(' ', '').split(',')))
+                    self.assertIn('toJSON(needs)', block)
+                    self.assertIn('infra/ci/check_jobs.py', block)
 
     def test_required_workflows_have_no_trigger_path_filter(self):
-        for workflow in ('ci', 'e2e', 'infra-smoke', 'security-scan', 'build-push'):
+        for workflow in ('ci', 'e2e', 'infra-smoke', 'security-scan', 'build-push', 'pr-images-security'):
             source = (ROOT / f'.github/workflows/{workflow}.yml').read_text()
             self.assertNotIn('paths:', source.split('\npermissions:', 1)[0])
+
+    def test_pr_image_pipeline_owns_pull_request_triggers_and_guards(self):
+        for workflow in ('build-push', 'security-scan'):
+            triggers = (ROOT / f'.github/workflows/{workflow}.yml').read_text().split('\npermissions:', 1)[0]
+            self.assertNotRegex(triggers, r'(?m)^  pull_request:', workflow)
+
+        pr_workflow = (ROOT / '.github/workflows/pr-images-security.yml').read_text()
+        triggers = pr_workflow.split('\npermissions:', 1)[0]
+        self.assertRegex(triggers, r'(?m)^  pull_request:')
+        self.assertNotIn('--cache-to', pr_workflow)
+        self.assertNotIn('packages: write', pr_workflow)
+        self.assertIn('infra/ci/bake_plan.py --tag ci-local', pr_workflow)
+        self.assertIn('infra/ci/scan_images.py built --tag ci-local', pr_workflow)
+        self.assertIn('infra/ci/scan_images.py upstream', pr_workflow)
+        self.assertIn('infra/ci:/smoke:ro', pr_workflow)
+        self.assertIn('/smoke/model_smoke.py', pr_workflow)
+        self.assertIn('scripts/check-detector-image.sh', pr_workflow)
+        self.assertIn('trivy convert --format sarif', pr_workflow)
+        self.assertIn('category: trivy-config', pr_workflow)
+        self.assertIn('anchore/sbom-action@', pr_workflow)
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', pr_workflow)
+
+        scan_script = (ROOT / 'infra/ci/scan_images.py').read_text()
+        self.assertIn('--image-src', scan_script)
+        self.assertIn('trivy convert', scan_script)
+        self.assertIn('accepted-risks.json', scan_script)
+
+    def test_scan_images_inventory_and_sarif_category_stamping(self):
+        import tempfile
+
+        spec = importlib.util.spec_from_file_location('scan_images', ROOT / 'infra/ci/scan_images.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        built, upstream = module.compose_inventory('ci-local')
+        self.assertEqual(11, len(built))
+        self.assertEqual(9, len(upstream))
+        self.assertEqual('trivy-compose-keycloak-db', built['postgres']['category'])
+        self.assertEqual('ghcr.io/ceendi/deepfake-detector/postgres:ci-local', built['postgres']['image'])
+        upstream_categories = {entry['category'] for entry in upstream}
+        self.assertIn('trivy-compose-rabbitmq-init', upstream_categories)
+        self.assertNotIn('trivy-compose-seaweedfs-init', upstream_categories)
+
+        with tempfile.TemporaryDirectory() as directory:
+            sarif = Path(directory) / 'sample.sarif'
+            sarif.write_text(json.dumps({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'Trivy'}}}]}))
+            module.stamp_sarif_category(sarif, 'trivy-compose-keycloak-db')
+            stamped = json.loads(sarif.read_text())
+            self.assertEqual('trivy-compose-keycloak-db/', stamped['runs'][0]['automationDetails']['id'])
+
+            report = Path(directory) / 'trivy.json'
+            report.write_text(json.dumps({
+                'ArtifactName': 'ghcr.io/ceendi/deepfake-detector/audio-detector:ci-local',
+                'Results': [{'Target': 'os', 'Vulnerabilities': [
+                    {'Severity': 'HIGH', 'VulnerabilityID': 'CVE-fixed', 'PkgName': 'p',
+                     'InstalledVersion': '1', 'FixedVersion': '2'},
+                ]}],
+            }))
+            default_run = subprocess.run([sys.executable, str(ROOT / 'infra/security/report.py'), str(report)],
+                                         text=True, capture_output=True, check=False)
+            self.assertEqual(0, default_run.returncode)
+            strict_run = subprocess.run(
+                [sys.executable, str(ROOT / 'infra/security/report.py'), str(report), '--fail-on-fixed-high'],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(1, strict_run.returncode)
+            self.assertIn('BLOCKING (fixed HIGH)', strict_run.stdout)
 
     def test_static_guards_and_title_lint_are_unconditionally_in_ci(self):
         blocks = jobs('ci')

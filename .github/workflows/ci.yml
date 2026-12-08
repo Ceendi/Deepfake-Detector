@@ -69,7 +69,7 @@ jobs:
         run: printf '%s\n' "$PR_TITLE" | npx --no-install commitlint --strict
 
   java:
-    name: java (${{ matrix.service }})
+    name: java (${{ matrix.service }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: changes
     # Unselected services compile the classes Sonar needs for Java analysis.
     if: ${{ !cancelled() }}
@@ -77,9 +77,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [gateway, eureka-server, orchestrator, file-service]
+        # The orchestrator suite dominates CI time; infra/ci/test_shards.py splits its classes.
+        include:
+          - service: gateway
+          - service: eureka-server
+          - service: file-service
+          - {service: orchestrator, shard: 1, shards: 5}
+          - {service: orchestrator, shard: 2, shards: 5}
+          - {service: orchestrator, shard: 3, shards: 5}
+          - {service: orchestrator, shard: 4, shards: 5}
+          - {service: orchestrator, shard: 5, shards: 5}
     env:
       FULL: ${{ contains(fromJSON(needs.changes.outputs.java || '["gateway","eureka-server","orchestrator","file-service"]'), matrix.service) }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ matrix.shards }}
+      ARTIFACT: test-results-java-${{ matrix.service }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -90,12 +102,28 @@ jobs:
       # Each service is its own Maven project (own mvnw, no root reactor) -> cd + ./mvnw. The
       # *ApplicationTests smoke tests are Testcontainers-backed (need the runner's Docker, like the
       # other ITs). rerunFailingTestsCount tolerates the odd Testcontainers connection flake.
+      - name: Select this shard's test classes
+        id: select
+        if: env.FULL == 'true' && matrix.shard
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          tests=$(python3 infra/ci/test_shards.py "$SERVICE" "$SHARD" "$SHARDS")
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+          # Only classes that spawn the detector worker fixtures need the Python runtime.
+          python=false
+          for path in ${tests//,/ }; do
+            if grep -qE 'DETECTOR_TEST_PYTHON|ProcessBuilder|python3' "$SERVICE/src/test/java/$path"; then
+              python=true
+            fi
+          done
+          echo "python=$python" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: matrix.service == 'orchestrator' && env.FULL == 'true'
+        if: matrix.service == 'orchestrator' && env.FULL == 'true' && steps.select.outputs.python != 'false'
         with:
           python-version: '3.12'
       - name: Install lightweight worker process fixtures
-        if: matrix.service == 'orchestrator' && env.FULL == 'true'
+        if: matrix.service == 'orchestrator' && env.FULL == 'true' && steps.select.outputs.python != 'false'
         run: |
           python -m pip install --only-binary ':all:' --require-hashes -r audio-detector/tests/requirements-light.txt
           python infra/ci/link_detector_runtime.py
@@ -108,19 +136,25 @@ jobs:
         run: |
           grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g'
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y ffmpeg
+          sudo apt-get $APT_OPTS install -y --no-install-recommends ffmpeg
       - name: verify
         if: env.FULL == 'true'
         working-directory: ${{ matrix.service }}
-        run: ./mvnw -B verify -Dsurefire.rerunFailingTestsCount=2
+        run: |
+          selection=()
+          if [[ -n "$TESTS" ]]; then selection=("-Dtest=$TESTS"); fi
+          ./mvnw -B verify -Dsurefire.rerunFailingTestsCount=2 "${selection[@]}"
+        env:
+          TESTS: ${{ steps.select.outputs.tests }}
+      # One shard is enough to hand Sonar the classes of an unchanged service.
       - name: compile only (no change in this service)
-        if: env.FULL != 'true'
+        if: env.FULL != 'true' && (matrix.shard || 1) == 1
         working-directory: ${{ matrix.service }}
         run: ./mvnw -B -ntp -DskipTests test-compile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && (env.FULL == 'true' || (matrix.shard || 1) == 1)
         with:
-          name: test-results-java-${{ matrix.service }}
+          name: ${{ env.ARTIFACT }}
           path: |
             ${{ matrix.service }}/target/surefire-reports/*.xml
             ${{ matrix.service }}/target/site/jacoco/
@@ -129,71 +163,34 @@ jobs:
           retention-days: 14
 
   python:
-    name: python (${{ matrix.service }})
+    name: python (lint and tools)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [video-detector, audio-detector, detector-runtime, tools]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
       # Pin the verified lint version so future rule changes do not break unrelated PRs.
+      # One runner: each lint takes seconds, a runner per directory cost more in setup.
       - name: ruff
-        working-directory: ${{ matrix.service }}
-        run: uvx --no-build ruff==0.16.10 check .
+        run: |
+          for dir in video-detector audio-detector detector-runtime tools; do
+            (cd "$dir" && uvx --no-build ruff==0.16.10 check .)
+          done
       # The tools are standard library only; pytest only collects JUnit and coverage for Sonar.
       - name: Batch CLI against a fake REST API
-        if: matrix.service == 'tools'
         working-directory: tools
         run: >-
           uv run --no-project --no-build --python 3.12 --with-requirements "$GITHUB_WORKSPACE/infra/ci/test-requirements/requirements.txt"
           python -m pytest -q batch/tests --junitxml=reports/junit.xml
           --cov=batch --cov-report=xml:reports/coverage.xml --cov-report=term
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && matrix.service == 'tools'
+        if: always()
         with:
           name: test-results-tools
           path: tools/reports/
           retention-days: 14
 
-  detector-contract:
-    name: Lightweight detector contract (${{ matrix.service }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.detectors != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [audio-detector, video-detector, detector-runtime]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: Install only the lightweight test dependencies
-        run: |
-          python -m pip install --only-binary ':all:' --require-hashes -r audio-detector/tests/requirements-light.txt
-          python infra/ci/link_detector_runtime.py
-      - name: Verify inference wiring, publication and shared Java fixtures without checkpoints
-        working-directory: ${{ matrix.service }}
-        env:
-          AWS_EC2_METADATA_DISABLED: 'true'
-          COV_SOURCE: ${{ matrix.service == 'detector-runtime' && 'detector_runtime' || 'src' }}
-          # The image-build face model installer sits next to src/ and has its own unit tests.
-          COV_EXTRA: ${{ matrix.service == 'video-detector' && '--cov=install_face_model' || '' }}
-        run: >-
-          python -m pytest -q tests --junitxml=reports/junit.xml
-          --cov="$COV_SOURCE" $COV_EXTRA --cov-report=xml:reports/coverage.xml --cov-report=term
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: test-results-contract-${{ matrix.service }}
-          path: ${{ matrix.service }}/reports/
-          retention-days: 14
-
-  worker-redelivery:
-    name: Worker process redelivery (RabbitMQ and Redis)
+  detector-processes:
+    name: Detector contract and worker redelivery
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.detectors != 'false' }}
     runs-on: ubuntu-latest
@@ -203,14 +200,69 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: Install lightweight process test dependencies
+      - name: Install only the lightweight test dependencies
         run: |
           python -m pip install --only-binary ':all:' --require-hashes -r audio-detector/tests/requirements-light.txt
           python infra/ci/link_detector_runtime.py
       - name: Lint process fixtures
         run: pip install --only-binary ':all:' ruff==0.16.10 && ruff check tests/worker_redelivery
-      - name: Kill, redeliver, confirm, cancel and degrade Redis for both detectors
-        run: tests/worker_redelivery/run.sh
+      # Each half gets its own compose project (broker and Redis on ephemeral ports); together the
+      # selections run every test exactly once. They mostly wait on the broker, so they share a runner.
+      - name: Start worker process redelivery (RabbitMQ and Redis)
+        run: |
+          mkdir -p worker-logs
+          for part in video audio; do
+            [[ "$part" == video ]] && select='not audio' || select=audio
+            # The exit status lands in a file: a later step cannot `wait` on this shell's children.
+            (tests/worker_redelivery/run.sh -k "$select" > "worker-logs/$part.log" 2>&1
+             echo $? > "worker-logs/$part.status") &
+          done
+      - name: Verify inference wiring, publication and shared Java fixtures without checkpoints
+        env:
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          status=0
+          for service in audio-detector video-detector detector-runtime; do
+            cov=src extra=
+            [[ "$service" == detector-runtime ]] && cov=detector_runtime
+            # The image-build face model installer sits next to src/ and has its own unit tests.
+            [[ "$service" == video-detector ]] && extra=--cov=install_face_model
+            reports=(--junitxml=reports/junit.xml --cov-report=xml:reports/coverage.xml --cov-report=term)
+            (cd "$service" && python -m pytest -q tests --cov="$cov" $extra "${reports[@]}") || status=1
+          done
+          exit "$status"
+      - name: Kill, redeliver, confirm, cancel and degrade Redis
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          status=0
+          for part in video audio; do
+            until [[ -s "worker-logs/$part.status" ]]; do sleep 2; done
+            echo "::group::worker redelivery ($part)"
+            cat "worker-logs/$part.log"
+            echo "::endgroup::"
+            code=$(cat "worker-logs/$part.status")
+            [[ "$code" == 0 ]] || { echo "::error::worker redelivery ($part) exited with $code"; status=1; }
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results-contract-audio-detector
+          path: audio-detector/reports/
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results-contract-video-detector
+          path: video-detector/reports/
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results-contract-detector-runtime
+          path: detector-runtime/reports/
+          retention-days: 14
 
   frontend:
     needs: changes
@@ -315,7 +367,7 @@ jobs:
         run: |
           grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g'
           sudo apt-get $APT_OPTS update
-          sudo apt-get $APT_OPTS install -y build-essential libgl1 libglib2.0-0 libxcb1 ffmpeg
+          sudo apt-get $APT_OPTS install -y --no-install-recommends build-essential libgl1 libglib2.0-0 libxcb1 ffmpeg
       - name: Install the frozen CPU dependency graph
         # training/tests needs the audio "training" extra; video-detector has no extras.
         run: uv sync --frozen --all-extras
@@ -337,54 +389,9 @@ jobs:
           path: ${{ matrix.service }}/reports/
           retention-days: 14
 
-  detector-images:
-    name: Detector image security and compatibility (${{ matrix.service }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.detectors != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [audio-detector, video-detector]
-    env:
-      SERVICE: ${{ matrix.service }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build the complete detector image
-        run: docker build --build-context detector_runtime=detector-runtime --tag "detector-security:$SERVICE" "$SERVICE"
-      - name: Test CPU imports, consumers, checkpoints and ONNX without network
-        run: scripts/check-detector-image.sh "$SERVICE" "detector-security:$SERVICE"
-      - name: Report all installed OS and Python vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.75.0
-          image-ref: detector-security:${{ matrix.service }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: false
-          exit-code: '0'
-          format: json
-          output: detector-image.json
-      - name: Reject fixable detector image vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.75.0
-          image-ref: detector-security:${{ matrix.service }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: detector-image-scan-${{ matrix.service }}
-          path: detector-image.json
-          if-no-files-found: error
-
   test-report:
     name: Test report
-    needs: [java, python, detector-contract, frontend, ml-compatibility]
+    needs: [java, python, detector-processes, frontend, ml-compatibility]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -409,7 +416,7 @@ jobs:
 
   sonar:
     name: SonarCloud Quality Gate
-    needs: [java, python, detector-contract, frontend, ml-compatibility]
+    needs: [java, python, detector-processes, frontend, ml-compatibility]
     # Fork PRs get no SONAR_TOKEN; they still run every other check. Skipped or failed test jobs
     # must not skip the analysis: a skipped required check would count as passed.
     if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -436,7 +443,7 @@ jobs:
           name: test-results-frontend
           path: frontend
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.detector-contract.result != 'skipped'
+        if: needs.detector-processes.result != 'skipped'
         with:
           pattern: test-results-contract-*
           path: python-reports
@@ -451,9 +458,18 @@ jobs:
           path: python-reports/tools
       - name: Put reports where sonar-project.properties expects them
         run: |
-          for service in gateway eureka-server orchestrator file-service; do
+          for dir in java-artifacts/test-results-java-*; do
+            name=${dir#java-artifacts/test-results-java-}
+            service=${name%-shard-*}
+            # Shards cover disjoint test classes; Sonar merges their JaCoCo reports.
+            if [[ "$name" == *-shard-* && -d "$dir/site/jacoco" ]]; then
+              mv "$dir/site/jacoco" "$dir/site/jacoco-${name##*-shard-}"
+            fi
             mkdir -p "$service/target"
-            cp -r "java-artifacts/test-results-java-$service/." "$service/target/"
+            cp -r "$dir/." "$service/target/"
+          done
+          for service in gateway eureka-server orchestrator file-service; do
+            test -d "$service/target/classes" || { echo "::error::no classes for $service"; exit 1; }
           done
           # vitest writes lcov paths relative to frontend/; Sonar resolves them from the repo root.
           if [[ -f frontend/coverage/lcov.info ]]; then sed -i 's|^SF:|SF:frontend/|' frontend/coverage/lcov.info; fi
@@ -462,7 +478,9 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
+          # setup-java already provides a JDK >= 21; downloading Sonar's own JRE took ~20 s.
           args: >
+            -Dsonar.scanner.skipJreProvisioning=true
             -Dsonar.java.libraries=/home/runner/.m2/repository/**/*.jar
             -Dsonar.java.test.libraries=/home/runner/.m2/repository/**/*.jar
             -Dsonar.qualitygate.wait=true
@@ -470,7 +488,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, static-guards, commitlint, java, python, detector-contract, worker-redelivery, frontend, dependencies, ml-compatibility, detector-images, test-report, sonar]
+    needs: [changes, static-guards, commitlint, java, python, detector-processes, frontend, dependencies, ml-compatibility, test-report, sonar]
     runs-on: ubuntu-latest
     permissions:
       contents: read
