@@ -54,10 +54,10 @@ class CiScopeTest(unittest.TestCase):
         self.assertEqual({'java': '[]', 'frontend': 'false', 'detectors': 'false'},
                          run('tools/batch/batch_analyze.py', 'tools/batch/tests/test_batch_analyze.py'))
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        python = workflow[workflow.index('\n  python:'):workflow.index('\n  detector-contract:')]
+        python = workflow[workflow.index('\n  python:'):workflow.index('\n  detector-processes:')]
         self.assertNotIn('needs:', python)
         self.assertNotIn('\n    if:', python)
-        self.assertIn('detector-runtime, tools]', python)
+        self.assertIn('for dir in video-detector audio-detector detector-runtime tools; do', python)
         self.assertIn('python -m pytest -q batch/tests', python)
 
     def test_unknown_or_shared_paths_run_everything(self):
@@ -83,8 +83,7 @@ class CiScopeTest(unittest.TestCase):
         changes = workflow[workflow.index('\n  changes:'):workflow.index('\n  java:')]
         self.assertIn('python3 infra/ci/ci_scope.py', changes)
         self.assertIn('continue-on-error: true', changes)
-        for job in ('frontend', 'detector-contract', 'ml-compatibility',
-                    'worker-redelivery'):
+        for job in ('frontend', 'detector-processes', 'ml-compatibility'):
             with self.subTest(job=job):
                 block = workflow[workflow.index(f'\n  {job}:'):]
                 self.assertRegex(block[:400], r"if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\."

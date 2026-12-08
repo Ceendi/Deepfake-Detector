@@ -87,7 +87,7 @@ class CiReliabilityTest(unittest.TestCase):
                         self.assertIn('pip install', line)
                         self.assertIn('--require-hashes', line)
                         self.assertIn("--only-binary ':all:'", line)
-        self.assertEqual(4, installs)
+        self.assertEqual(3, installs)
 
     def test_runtime_link_points_the_interpreter_at_the_repository_package(self):
         spec = importlib.util.spec_from_file_location('link', ROOT / 'infra/ci/link_detector_runtime.py')
