@@ -148,7 +148,9 @@ def tune_ephemeral_postgres(services, names):
         else:
             service.pop('volumes', None)
         tmpfs = list(service.get('tmpfs') or ())
-        tmpfs.append('/var/lib/postgresql/data:rw,noexec,nosuid,size=256m,uid=70,gid=70,mode=0700')
+        # infra/keycloak/compose.optimized.yml may already provide this mount.
+        if not any(str(entry).startswith('/var/lib/postgresql/data') for entry in tmpfs):
+            tmpfs.append('/var/lib/postgresql/data:rw,noexec,nosuid,size=256m,uid=70,gid=70,mode=0700')
         service['tmpfs'] = tmpfs
         service.setdefault('environment', {})['POSTGRES_INITDB_ARGS'] = '--nosync'
         service['command'] = [
