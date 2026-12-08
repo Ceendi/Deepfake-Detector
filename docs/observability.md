@@ -26,7 +26,9 @@ them with `--force-recreate` after changing it.
 
 Java services log ECS JSON (`LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`, built into Spring Boot 4);
 detectors log structlog JSON. Alloy reads both field styles (`correlation_id`/`trace_id` and
-`correlationId`/`traceId`).
+`correlationId`/`traceId`). Container discovery refreshes every 60 s by default;
+`ALLOY_DOCKER_REFRESH_INTERVAL` overrides that interval in `infra/alloy/config.alloy` (used by
+disposable smoke tests).
 
 - **Labels** (low cardinality only): `service` (Compose service name), `level`.
 - **Structured metadata**, not labels: `correlation_id`, `trace_id`. Query them with

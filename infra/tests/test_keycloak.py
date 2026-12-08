@@ -18,7 +18,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
-ROOT = Path(__file__).resolve().parents[2]
+from test_discovery import (
+    ROOT, apply_prebuilt_images, tune_disposable_services, tune_ephemeral_postgres,
+)
 
 
 class LocalBrowserCookiePolicy(http.cookiejar.DefaultCookiePolicy):
@@ -60,7 +62,7 @@ class KeycloakSecurityTest(unittest.TestCase):
                 last_error = error
                 if isinstance(error, HTTPError):
                     error.close()
-                time.sleep(2)
+                time.sleep(0.5)
         self.fail(f'Identity provider did not satisfy the check: {last_error}')
 
     def token(self, realm, fields):
@@ -93,15 +95,20 @@ class KeycloakSecurityTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='keycloak-security-')
         self.addCleanup(self.directory.cleanup)
-        self.compose_file = Path(self.directory.name) / 'compose.json'
+        work = Path(self.directory.name)
+        self.compose_file = work / 'compose.json'
         project = 'keycloak-test-' + uuid.uuid4().hex[:12]
+        self.optimized = not os.environ.get('KEYCLOAK_TEST_IMAGE')
+        compose_files = ['-f', str(ROOT / 'docker-compose.yml')]
+        if self.optimized:
+            compose_files += ['-f', str(ROOT / 'infra/keycloak/compose.optimized.yml')]
         config = json.loads(subprocess.check_output(
             ['docker', 'compose', '--env-file', str(ROOT / '.env.example'),
-             '--profile', '*', 'config', '--format', 'json'], cwd=ROOT, text=True,
+             *compose_files, '--profile', '*', 'config', '--format', 'json'], cwd=ROOT, text=True,
         ))
         services = {name: config['services'][name] for name in ('keycloak', 'keycloak-db', 'keycloak-config-cli')}
         # Optional vulnerable-version control; CI always tests the Compose image.
-        if os.environ.get('KEYCLOAK_TEST_IMAGE'):
+        if not self.optimized:
             services['keycloak'].pop('build')
             services['keycloak']['image'] = os.environ['KEYCLOAK_TEST_IMAGE']
         with socket.socket() as reservation:
@@ -113,22 +120,42 @@ class KeycloakSecurityTest(unittest.TestCase):
             service['restart'] = 'no'
         services['keycloak']['ports'] = [{'target': 8080, 'published': str(port), 'host_ip': '127.0.0.1'}]
         services['keycloak']['environment']['KC_HOSTNAME'] = self.base
+        if self.optimized:
+            probe_realm = work / 'optimized-probe-realm.json'
+            probe_realm.write_text(json.dumps({'realm': 'optimized-probe', 'enabled': True}))
+            probe_realm.chmod(0o644)
+            services['keycloak']['volumes'] = [{
+                'type': 'bind', 'source': str(probe_realm),
+                'target': '/opt/keycloak/data/import/optimized-probe-realm.json', 'read_only': True,
+            }]
         # SMTP never leaves this disposable network; all mail goes to the sink.
         services['smtp'] = {
             'image': 'axllent/mailpit:v1.31.4',
             'ports': [{'target': 8025, 'published': '0', 'host_ip': '127.0.0.1'}],
             'networks': ['deepfake'],
         }
+        build_args = apply_prebuilt_images(services)
+        dropped_volumes = tune_ephemeral_postgres(services, ('keycloak-db',))
+        tune_disposable_services(
+            services,
+            lift_cpu=('keycloak', 'keycloak-config-cli', 'keycloak-db'),
+            healthcheck_interval='1s',
+        )
+        volumes = {
+            name: {'name': project + '-database'}
+            for name in ('keycloak-pgdata',) if name not in dropped_volumes
+        }
         config = {
             'name': project, 'services': services,
-            'volumes': {'keycloak-pgdata': {'name': project + '-database'}},
             'networks': {'deepfake': {'name': project + '-network'}},
         }
+        if volumes:
+            config['volumes'] = volumes
         self.compose_file.write_text(json.dumps(config))
-        self.addCleanup(self.compose, 'down', '--volumes', '--remove-orphans')
+        self.addCleanup(self.compose, 'down', '-t', '1', '--volumes', '--remove-orphans')
         self.addCleanup(self.failure_logs)
-        # Build from this checkout; a plain `up` would pull the published images instead.
-        self.compose('up', '-d', '--build')
+        # Build from this checkout (or use CI's locally built ci-local* image with pull_policy=never).
+        self.compose('up', '-d', *build_args)
         self.admin = self.eventually(lambda: self.token('master', {
             'grant_type': 'password', 'client_id': 'admin-cli',
             'username': 'admin', 'password': 'changeme_dev',
@@ -306,6 +333,25 @@ class KeycloakSecurityTest(unittest.TestCase):
             'refresh_token': tokens['refresh_token'],
         })
         self.assertEqual('deepfake-cli', self.claims(refreshed['access_token'])['azp'])
+        if self.optimized:
+            self.assert_optimized_start()
+
+    def assert_optimized_start(self):
+        # Verify --import-realm coexists with keycloak-config-cli, /metrics works, and no
+        # dev-mode or runtime Quarkus re-augmentation ran.
+        self.assertEqual('optimized-probe', self.request('/realms/optimized-probe')['realm'])
+        metrics = self.compose(
+            'exec', '-T', 'keycloak', 'bash', '-c',
+            "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /metrics HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3",
+        )
+        self.assertIn('200 OK', metrics)
+        self.assertIn('jvm_', metrics)
+        logs = self.compose('logs', '--no-color', 'keycloak')
+        for line in logs.splitlines():
+            if 'started in ' in line:
+                print(line, flush=True)
+        self.assertNotIn('Running the server in development mode', logs)
+        self.assertNotIn('Updating the configuration', logs)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@
     ".github/dependabot.yml",
     ".github/workflows/build-push.yml",
     ".github/workflows/security-scan.yml",
+    ".github/workflows/pr-images-security.yml",
     ".github/workflows/e2e.yml",
     ".github/workflows/e2e-ml.yml",
     ".env.example",

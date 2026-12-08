@@ -13,6 +13,10 @@ from test_discovery import ROOT, command, resolved_compose
 class ObservabilityConfigurationTest(unittest.TestCase):
     def test_detectors_discover_every_replica_through_dns(self):
         config = (ROOT / 'infra/prometheus/prometheus.yml').read_text()
+        self.assertIn('scrape_interval: 15s', config)
+        self.assertIn('scrape_timeout: 10s', config)
+        file_service = config.split('  - job_name: file-service\n', 1)[1].split('  - job_name:', 1)[0]
+        self.assertIn('refresh_interval: 30s', file_service)
         for name in ('video-detector', 'audio-detector'):
             with self.subTest(job=name):
                 job = config.split('  - job_name: ' + name + '\n', 1)[1]

@@ -149,7 +149,7 @@ metryki obejmują cały CSV.
 
 ## Testy
 
-Bez Dockera i modeli (fałszywe API w wątku `http.server`); w CI w jobie `python (tools)`:
+Bez Dockera i modeli (fałszywe API w wątku `http.server`); w CI w jobie `python (lint and tools)`:
 
 ```bash
 PYTHONUTF8=1 python -m unittest discover -s tools/batch/tests -v
