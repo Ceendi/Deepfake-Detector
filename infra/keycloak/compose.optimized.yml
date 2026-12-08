@@ -1,0 +1,38 @@
+# Opt-in Compose override for disposable CI/test stacks.
+# Usage:
+#   docker compose -f docker-compose.yml -f infra/keycloak/compose.optimized.yml ...
+#
+# Boots the pre-augmented Keycloak image with `start --optimized` (skipping the runtime
+# Quarkus build that `start-dev` performs) and places the throwaway keycloak-db on tmpfs.
+# Production/local defaults in `docker-compose.yml` remain unchanged (`start-dev` + volume).
+services:
+  keycloak-db:
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/postgresql/data:rw,noexec,nosuid,size=256m,uid=70,gid=70,mode=0700
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    healthcheck:
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 2s
+
+  keycloak:
+    command:
+      - start
+      - --optimized
+      - --http-enabled=true
+      - --hostname-strict=false
+      - --import-realm
+    healthcheck:
+      interval: 2s
+      timeout: 5s
+      retries: 45
+      start_period: 5s

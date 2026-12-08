@@ -1,12 +1,12 @@
 name: build-push
 
 # Build once, scan and smoke, publish immutable tags, attest the complete set, then promote latest.
+# Pull requests are verified by pr-images-security.yml so each custom image is built and scanned once.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  pull_request:
   schedule:
     # Monday, before the weekly security-scan run.
     - cron: "23 3 * * 1"
