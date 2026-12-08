@@ -98,7 +98,7 @@ class AnalysisServiceFusionTest {
         assertThat((BigDecimal) details.get("linearProb")).isEqualByComparingTo("0.414");
     }
 
-    // analysis_verdicts_total reads the committed row, and only after the transaction commits.
+    // analysis_verdicts_total records the fused verdict and basis, and only after the transaction commits.
     @Test
     void verdictMetricCountsCommittedVerdictAfterCommit() {
         Analysis committed = rvFa().status(AnalysisStatus.COMPLETED).verdict("FAKE")
@@ -118,12 +118,15 @@ class AnalysisServiceFusionTest {
     }
 
     @Test
-    void verdictMetricFallsBackToScoresWithoutFusionDetails() {
-        stubRvFaCompletion(rvFa().status(AnalysisStatus.COMPLETED).verdict("UNCERTAIN").build());
+    void verdictMetricIsSkippedWhenCompletionCasLoses() {
+        when(repository.writeAudioProb(eq(id), any(), any(), any(), any())).thenReturn(1);
+        when(repository.findById(id)).thenReturn(Optional.of(rvFa().build()));
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any()))
+                .thenReturn(0);
 
         service.handleResult(rvFaAudioResult());
 
-        verify(metrics).verdict(Verdict.UNCERTAIN, FusionBasis.AV);
+        verify(metrics, never()).verdict(any(), any());
     }
 
     @Test
@@ -142,6 +145,7 @@ class AnalysisServiceFusionTest {
 
         verify(repository).complete(eq(id), eq(AnalysisStatus.COMPLETED), eq("FAKE"),
                 eq(new BigDecimal("0.6000")), fusionCaptor.capture(), any(), any());
+        verify(metrics).verdict(Verdict.FAKE, FusionBasis.VIDEO_ONLY);
         assertThat(fusionCaptor.getValue()).containsEntry("basis", "VIDEO_ONLY");
         assertThat(((Map<?, ?>) fusionCaptor.getValue().get("conformal")).get("bucket"))
                 .isEqualTo("VIDEO_ONLY_NORMAL");
