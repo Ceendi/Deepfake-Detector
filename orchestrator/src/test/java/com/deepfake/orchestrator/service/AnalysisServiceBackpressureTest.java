@@ -8,6 +8,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.fusion.FusionProperties;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.redis.OptionalRedisOperations;
 
 import java.time.Duration;
@@ -62,6 +64,7 @@ class AnalysisServiceBackpressureTest {
 
     @Mock ArtifactCleanupStore artifactCleanup;
 
+    @Spy FusionService fusion = new FusionService(FusionProperties.defaults());
     @InjectMocks
     AnalysisService service;
 
@@ -93,7 +96,7 @@ class AnalysisServiceBackpressureTest {
     void completedResultNeedsNoExternalCounterUpdate() {
         givenAnalysis(AnalysisType.VIDEO, new BigDecimal("0.8"), null);
         when(repository.writeVideoProb(eq(id), any(), any(), any(), any())).thenReturn(1);
-        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any())).thenReturn(1);
+        when(repository.complete(eq(id), eq(AnalysisStatus.COMPLETED), any(), any(), any(), any(), any())).thenReturn(1);
 
         service.handleResult(Map.of(
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",

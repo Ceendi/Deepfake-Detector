@@ -68,7 +68,7 @@ export default function Dashboard() {
     return <DashboardEmpty firstName={firstName} />
   }
 
-  const verdictTotal = stats.verdicts.fake + stats.verdicts.real
+  const verdictTotal = stats.verdicts.fake + stats.verdicts.real + stats.verdicts.uncertain
   const fakePercent = verdictTotal > 0 ? Math.round((stats.verdicts.fake / verdictTotal) * 100) : 0
   const last7Meta =
     stats.last7Days > 0

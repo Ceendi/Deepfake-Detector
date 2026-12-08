@@ -3,6 +3,8 @@ package com.deepfake.orchestrator.dto.response;
 import com.deepfake.orchestrator.entity.AnalysisType;
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
@@ -22,6 +24,7 @@ public interface AnalysisSummary {
 
     AnalysisStatus getStatus();
 
+    @Schema(allowableValues = {"FAKE", "REAL", "UNCERTAIN"}, nullable = true)
     String getVerdict();
 
     BigDecimal getConfidence();

@@ -72,7 +72,7 @@ class AnalysisReportControllerTest {
         String verdict = status == AnalysisStatus.COMPLETED ? "FAKE" : null;
         BigDecimal confidence = status == AnalysisStatus.COMPLETED ? new BigDecimal("0.74") : null;
         return new AnalysisResponse(id, userId, "file-1", "key-1", AnalysisType.VIDEO, status,
-                verdict, confidence, new BigDecimal("0.87"), null, null, null, Instant.now(), Instant.now());
+                verdict, confidence, new BigDecimal("0.87"), null, null, null, null, Instant.now(), Instant.now());
     }
 
     @Test

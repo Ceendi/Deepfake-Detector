@@ -89,11 +89,16 @@ public interface AnalysisRepository extends JpaRepository<Analysis, UUID> {
             @Param("active") Collection<AnalysisStatus> active, @Param("now") Instant now);
 
     // CAS the status: 1 row => this caller won the transition, so it runs the side effects exactly once.
+    // The fused details ride the same statement, so only the winner writes them.
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE Analysis a SET a.status = :to, a.verdict = :verdict, a.confidence = :confidence, a.updatedAt = :now WHERE a.id = :id AND a.status IN :active")
+    @Query("""
+            UPDATE Analysis a SET a.status = :to, a.verdict = :verdict, a.confidence = :confidence,
+                a.fusionDetails = :fusionDetails, a.updatedAt = :now
+            WHERE a.id = :id AND a.status IN :active
+            """)
     int complete(@Param("id") UUID id, @Param("to") AnalysisStatus to, @Param("verdict") String verdict,
-            @Param("confidence") BigDecimal confidence, @Param("active") Collection<AnalysisStatus> active,
-            @Param("now") Instant now);
+            @Param("confidence") BigDecimal confidence, @Param("fusionDetails") Map<String, Object> fusionDetails,
+            @Param("active") Collection<AnalysisStatus> active, @Param("now") Instant now);
 
     // Ordinary source failures are terminal only before that source has an accepted outcome.
     // Audio details also protect a durable FULL no-speech outcome from late failures/DLQs.
@@ -158,6 +163,7 @@ public interface AnalysisRepository extends JpaRepository<Analysis, UUID> {
                 COALESCE(SUM(CASE WHEN a.type = FULL THEN 1 ELSE 0 END), 0L),
                 COALESCE(SUM(CASE WHEN a.verdict = 'FAKE' THEN 1 ELSE 0 END), 0L),
                 COALESCE(SUM(CASE WHEN a.verdict = 'REAL' THEN 1 ELSE 0 END), 0L),
+                COALESCE(SUM(CASE WHEN a.verdict = 'UNCERTAIN' THEN 1 ELSE 0 END), 0L),
                 AVG(a.confidence),
                 COALESCE(SUM(CASE WHEN a.createdAt >= :since THEN 1 ELSE 0 END), 0L),
                 MAX(a.createdAt))

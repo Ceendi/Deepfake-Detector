@@ -32,6 +32,7 @@ function failed(id: string, fileKey: string): Analysis {
     videoProb: null,
     audioProb: null,
     details: null,
+    fusionDetails: null,
     errorMessage: '[PROCESSING_ERROR] x',
     createdAt: '2026-10-11T10:00:00Z',
     updatedAt: '2026-10-11T10:00:00Z',

@@ -14,7 +14,7 @@ const stats = (overrides: Partial<UserStats> = {}): UserStats => ({
   total: 4,
   byStatus: { completed: 3, failed: 1, cancelled: 0, inProgress: 0 },
   byType: { video: 1, audio: 1, full: 2 },
-  verdicts: { fake: 1, real: 2 },
+  verdicts: { fake: 1, real: 2, uncertain: 0 },
   avgConfidence: 0.8,
   last7Days: 2,
   lastAnalysisAt: '2026-10-20T10:00:00Z',
@@ -61,7 +61,9 @@ describe('Dashboard', () => {
   })
 
   it('handles a week without analyses and no decided verdicts', async () => {
-    vi.mocked(getStats).mockResolvedValue(stats({ last7Days: 0, verdicts: { fake: 0, real: 0 } }))
+    vi.mocked(getStats).mockResolvedValue(
+      stats({ last7Days: 0, verdicts: { fake: 0, real: 0, uncertain: 0 } }),
+    )
     vi.mocked(listAnalyses).mockResolvedValue({ content: [] } as never)
     renderDashboard({ username: 'bob' } as AuthState['user'])
     expect(await screen.findByText('brak nowych w tym tygodniu')).toBeInTheDocument()

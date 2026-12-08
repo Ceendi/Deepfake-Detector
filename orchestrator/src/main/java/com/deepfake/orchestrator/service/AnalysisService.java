@@ -16,6 +16,10 @@ import com.deepfake.orchestrator.entity.Analysis;
 import com.deepfake.orchestrator.entity.AudioApplicability;
 import com.deepfake.orchestrator.entity.AnalysisStatus;
 import com.deepfake.orchestrator.entity.AnalysisType;
+import com.deepfake.orchestrator.fusion.FusionConfig;
+import com.deepfake.orchestrator.fusion.FusionInput;
+import com.deepfake.orchestrator.fusion.FusionResult;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.metrics.AnalysisMetrics;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
 import com.deepfake.orchestrator.sse.AnalysisStreamRegistry;
@@ -59,13 +63,9 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 @Transactional
-@Import({OptionalRedisOperations.class, ArtifactCleanupStore.class})
+@Import({OptionalRedisOperations.class, ArtifactCleanupStore.class, FusionConfig.class})
 public class AnalysisService {
 
-    private static final BigDecimal W_VIDEO   = new BigDecimal("0.6");
-    private static final BigDecimal W_AUDIO   = new BigDecimal("0.4");
-    private static final BigDecimal THRESHOLD = new BigDecimal("0.5");
-    private static final BigDecimal TWO       = new BigDecimal("2");
     private static final Set<AnalysisStatus> ACTIVE =
             EnumSet.of(AnalysisStatus.PENDING, AnalysisStatus.PROCESSING);
     private static final Set<AnalysisStatus> TERMINAL =
@@ -87,6 +87,7 @@ public class AnalysisService {
     private final IdempotencyGuard idempotency;
     private final AnalysisMetrics metrics;
     private final ArtifactCleanupStore artifactCleanup;
+    private final FusionService fusion;
     private final ResultDetailsExtractor detailsExtractor = new ResultDetailsExtractor();
 
     /** Transactional writer: only the creation facade supplies a resolved canonical file key. */
@@ -425,13 +426,12 @@ public class AnalysisService {
             return; // wait for the other source
         }
 
-        // Only explicit FULL audio inapplicability may complete without audio; aggregate then uses video alone.
-        BigDecimal finalProb = aggregate(a.getVideoProb(), a.getAudioProb());
-        String verdict = finalProb.compareTo(THRESHOLD) > 0 ? "FAKE" : "REAL";
-        BigDecimal confidence = finalProb.subtract(THRESHOLD).abs().multiply(TWO);
+        // Only explicit FULL audio inapplicability may complete without audio; fusion then marginalizes it.
+        FusionResult fused = fusion.fuse(FusionInput.of(a));
 
         // CAS completion: only the winner runs onTerminal, so a concurrent cancel can't double-release.
-        if (repository.complete(id, AnalysisStatus.COMPLETED, verdict, confidence, ACTIVE, Instant.now()) == 1) {
+        if (repository.complete(id, AnalysisStatus.COMPLETED, fused.verdict().name(), fused.confidence(),
+                fused.details(), ACTIVE, Instant.now()) == 1) {
             onTerminal(id);
         }
     }
@@ -593,12 +593,6 @@ public class AnalysisService {
         } else {
             streams.sendResult(id, ev);
         }
-    }
-
-    private BigDecimal aggregate(BigDecimal videoProb, BigDecimal audioProb) {
-        if (videoProb == null) return audioProb;
-        if (audioProb == null) return videoProb;
-        return videoProb.multiply(W_VIDEO).add(audioProb.multiply(W_AUDIO));
     }
 
     private String extractError(Map<String, Object> payload) {

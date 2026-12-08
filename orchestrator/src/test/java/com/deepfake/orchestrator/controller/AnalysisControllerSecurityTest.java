@@ -74,7 +74,7 @@ class AnalysisControllerSecurityTest {
 
     private static AnalysisResponse sample(UUID id, String userId) {
         return new AnalysisResponse(id, userId, "file-1", "key-1", AnalysisType.VIDEO,
-                AnalysisStatus.PENDING, null, null, null, null, null, null,
+                AnalysisStatus.PENDING, null, null, null, null, null, null, null,
                 Instant.now(), Instant.now());
     }
 
@@ -150,7 +150,7 @@ class AnalysisControllerSecurityTest {
                 3,
                 new UserStatsResponse.StatusCounts(2, 1, 0, 0),
                 new UserStatsResponse.TypeCounts(2, 1, 0),
-                new UserStatsResponse.VerdictCounts(1, 1),
+                new UserStatsResponse.VerdictCounts(1, 1, 0),
                 0.74, 3, Instant.now()));
 
         mvc.perform(get("/api/analysis/stats")
@@ -158,7 +158,8 @@ class AnalysisControllerSecurityTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(3))
                 .andExpect(jsonPath("$.byStatus.completed").value(2))
-                .andExpect(jsonPath("$.verdicts.fake").value(1));
+                .andExpect(jsonPath("$.verdicts.fake").value(1))
+                .andExpect(jsonPath("$.verdicts.uncertain").value(0));
 
         verify(service).stats("user-a");
     }

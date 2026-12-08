@@ -17,6 +17,7 @@ public record UserStats(
         long full,
         long fake,
         long real,
+        long uncertain,
         Double avgConfidence,
         long last7Days,
         Instant lastAnalysisAt) {

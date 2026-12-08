@@ -130,6 +130,27 @@ reliability:
     max-age-seconds: ${RELIABILITY_STUCK_JOB_MAX_AGE_SECONDS:7200}
     scan-interval-ms: ${RELIABILITY_STUCK_JOB_SCAN_INTERVAL_MS:300000}
     initial-delay: ${RELIABILITY_STUCK_JOB_INITIAL_DELAY:${reliability.stuck-job.threshold-seconds}s}
+fusion:
+  # Verdict strategy (docs/contracts/fusion-contract.md): linear-v1 | four-state. Both scores are always
+  # recorded in fusion_details, so linear-v1 runs four-state fusion in shadow mode.
+  strategy: ${FUSION_STRATEGY:linear-v1}
+  config-version: ${FUSION_CONFIG_VERSION:uncalibrated-2026-12}
+  decision-threshold: ${FUSION_DECISION_THRESHOLD:0.5}
+  # Clamp before logit(): 4 decimals on the wire -> logit in [-9.2102, 9.2102].
+  prob-epsilon: 1.0e-4
+  # raw_logit is not on the prob_fake scale until calibrated; keep use-raw-logit off until then.
+  video: { temperature: 1.0, bias: 0.0, use-raw-logit: false }
+  audio: { temperature: 1.0, bias: 0.0, use-raw-logit: false }
+  gamma: 0.0
+  delta: { rv-ra: 0.0, fv-ra: 0.0, rv-fa: 0.0, fv-fa: 0.0 }
+  marginal: { video-only-bias: 0.0, audio-only-bias: 0.0 }
+  conformal:
+    # When enabled, all six buckets are required, e.g. buckets.av-normal: { qhat-real: 0.71, qhat-fake: 0.64 }
+    # (av, video-only, audio-only) x (normal, low). Startup fails otherwise.
+    enabled: ${FUSION_CONFORMAL_ENABLED:false}
+  corroboration:
+    av-sync-enabled: false
+    av-sync-uncertain-above: 0.8
 security:
   jwt:
     allowed-clients: ${JWT_ALLOWED_CLIENTS:deepfake-web,deepfake-cli,deepfake-loadtest}

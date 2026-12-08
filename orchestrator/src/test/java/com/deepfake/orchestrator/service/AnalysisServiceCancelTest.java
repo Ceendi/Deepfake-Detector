@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.deepfake.orchestrator.fusion.FusionProperties;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.redis.OptionalRedisOperations;
 
 import java.time.Duration;
@@ -72,6 +74,7 @@ class AnalysisServiceCancelTest {
 
     @Mock ArtifactCleanupStore artifactCleanup;
 
+    @Spy FusionService fusion = new FusionService(FusionProperties.defaults());
     @InjectMocks
     AnalysisService service;
 
@@ -184,7 +187,7 @@ class AnalysisServiceCancelTest {
                 "analysis_id", id.toString(), "source", "video", "status", "COMPLETED",
                 "result", Map.of("prob_fake", "0.8")));
 
-        verify(repository, never()).complete(any(), any(), any(), any(), any(), any());
+        verify(repository, never()).complete(any(), any(), any(), any(), any(), any(), any());
         verifyNoInteractions(backpressure);
         verify(streams, never()).sendResult(any(), any());
     }

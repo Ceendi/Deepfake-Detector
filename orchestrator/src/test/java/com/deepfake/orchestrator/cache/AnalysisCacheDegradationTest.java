@@ -73,7 +73,7 @@ class AnalysisCacheDegradationTest {
 
     private static AnalysisResponse sample() {
         return new AnalysisResponse(UUID.randomUUID(), "user-a", "file-1", "key-1",
-                AnalysisType.VIDEO, AnalysisStatus.PENDING, null, null, null, null, null, null,
+                AnalysisType.VIDEO, AnalysisStatus.PENDING, null, null, null, null, null, null, null,
                 Instant.now(), Instant.now());
     }
 }

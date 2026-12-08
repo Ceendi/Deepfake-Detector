@@ -7,6 +7,7 @@ import { clsx } from 'clsx'
 import { Badge } from '@/components/ui/Badge/Badge'
 import { Button } from '@/components/ui/Button/Button'
 import { ProgressBar } from '@/components/ui/ProgressBar/ProgressBar'
+import { verdictLabel, verdictTone } from '@/pages/AnalysisResult/result-utils'
 
 import { BATCH_LIMITS, formatMB, isVideoFile, pluralPl } from '../upload-utils'
 import type { BatchItem } from '../use-batch-queue'
@@ -83,8 +84,8 @@ const BatchRow = memo(function BatchRow({ item }: { item: BatchItem }) {
           {pct !== undefined && <span className={styles.progressPct}> {pct}%</span>}
         </span>
         {status === 'completed' && item.verdict && (
-          <Badge variant={item.verdict === 'FAKE' ? 'danger' : 'success'} size="sm" soft>
-            {item.verdict}
+          <Badge variant={verdictTone(item.verdict)} size="sm" soft>
+            {verdictLabel(item.verdict)}
           </Badge>
         )}
         {active && <ProgressBar className={styles.batchProgress} value={pct} />}

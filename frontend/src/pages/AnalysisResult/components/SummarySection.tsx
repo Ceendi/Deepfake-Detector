@@ -1,7 +1,7 @@
 import { Check, TriangleAlert, Info } from 'lucide-react'
 import { clsx } from 'clsx'
 
-import type { Analysis, Verdict } from '@/api/types'
+import type { Analysis, SourceVerdict, Verdict } from '@/api/types'
 import { Card, CardBody } from '@/components/ui/Card/Card'
 
 import { audioOutcome, isAudioNotApplicable, sourceOutcome } from '../result-utils'
@@ -14,14 +14,14 @@ interface Finding {
   text: string
 }
 
-const VIDEO_FINDING: Record<Verdict, Finding> = {
+const VIDEO_FINDING: Record<SourceVerdict, Finding> = {
   FAKE: {
     tone: 'warning',
     text: 'Obraz: twarz wykazuje cechy sztucznej modyfikacji, najsilniejsze w okolicy twarzy i ust.',
   },
   REAL: { tone: 'success', text: 'Obraz: twarz nie wykazuje oznak modyfikacji.' },
 }
-const AUDIO_FINDING: Record<Verdict, Finding> = {
+const AUDIO_FINDING: Record<SourceVerdict, Finding> = {
   FAKE: {
     tone: 'warning',
     text: 'Dźwięk: głos wykazuje cechy mowy generowanej lub sklonowanej sztucznie.',
@@ -36,6 +36,10 @@ const RECOMMENDATION: Record<Verdict, Finding> = {
   REAL: {
     tone: 'muted',
     text: 'W przypadku materiałów wrażliwych zaleca się dodatkowe potwierdzenie źródła.',
+  },
+  UNCERTAIN: {
+    tone: 'muted',
+    text: 'Wynik jest niejednoznaczny. Zaleca się ręczną weryfikację materiału i jego źródła.',
   },
 }
 

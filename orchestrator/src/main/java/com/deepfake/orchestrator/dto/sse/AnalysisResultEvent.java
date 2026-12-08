@@ -4,11 +4,13 @@ import java.math.BigDecimal;
 
 import com.deepfake.orchestrator.entity.Analysis;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 /** SSE {@code result} event payload — the terminal state pushed when an analysis finishes. */
 public record AnalysisResultEvent(
         String analysisId,
         String status,
-        String verdict,
+        @Schema(allowableValues = {"FAKE", "REAL", "UNCERTAIN"}, nullable = true) String verdict,
         BigDecimal confidence) {
 
     public static AnalysisResultEvent of(Analysis a) {

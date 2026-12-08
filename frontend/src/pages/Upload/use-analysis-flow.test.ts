@@ -36,6 +36,7 @@ function analysis(overrides: Partial<Analysis> = {}): Analysis {
     videoProb: null,
     audioProb: null,
     details: null,
+    fusionDetails: null,
     errorMessage: null,
     createdAt: '2026-06-13T10:00:00.000Z',
     updatedAt: '2026-06-13T10:00:00.000Z',

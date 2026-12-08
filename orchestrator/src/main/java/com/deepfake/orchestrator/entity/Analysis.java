@@ -59,6 +59,11 @@ public class Analysis {
     @Column(name = "audio_details")
     private Map<String, Object> audioDetails;
 
+    // Fused outcome written by the terminal CAS; null for non-COMPLETED and historical rows.
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "fusion_details")
+    private Map<String, Object> fusionDetails;
+
     @Column(name = "video_started_at")
     private Instant videoStartedAt;
 

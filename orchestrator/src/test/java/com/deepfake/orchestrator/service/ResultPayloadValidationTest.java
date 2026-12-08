@@ -22,18 +22,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
+import org.mockito.Spy;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
 
+import com.deepfake.orchestrator.fusion.FusionProperties;
+import com.deepfake.orchestrator.fusion.FusionService;
 import com.deepfake.orchestrator.repository.AnalysisRepository;
 
 @ExtendWith(MockitoExtension.class)
 class ResultPayloadValidationTest {
     @Mock AnalysisRepository repository;
     @Mock IdempotencyGuard idempotency;
+    @Spy FusionService fusion = new FusionService(FusionProperties.defaults());
     @InjectMocks AnalysisService service;
 
     static Stream<Object> invalidIds() { return Stream.of(null, "invalid", 42, "1-1-1-1-1"); }

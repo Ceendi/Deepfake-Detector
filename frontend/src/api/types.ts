@@ -2,7 +2,13 @@ export type AnalysisType = 'VIDEO' | 'AUDIO' | 'FULL'
 
 export type AnalysisStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 
-export type Verdict = 'FAKE' | 'REAL'
+// UNCERTAIN only when conformal fusion is enabled (docs/contracts/fusion-contract.md).
+export type Verdict = 'FAKE' | 'REAL' | 'UNCERTAIN'
+
+// A detector's own legacy verdict stays binary.
+export type SourceVerdict = 'FAKE' | 'REAL'
+
+export type FusionBasis = 'AV' | 'VIDEO_ONLY' | 'AUDIO_ONLY'
 
 // --- File Service ------------------------------------------------------------
 export interface UploadResponse {
@@ -42,7 +48,7 @@ export interface StartAnalysisRequest {
 }
 
 export interface SourceDetails {
-  verdict?: Verdict
+  verdict?: SourceVerdict
   confidence?: number // Distance from the decision boundary for the versioned audio contract.
   status?: 'NOT_APPLICABLE'
   reason?: 'NO_SPEECH' | 'NO_AUDIO_TRACK'
@@ -56,7 +62,7 @@ export interface SourceDetails {
   reliability?: Record<string, number | boolean>
   benignProcessing?: { score: number; detected: boolean }
   avSync?: { score: number; residual_offset_ms?: number; windows?: number }
-  modalityVerdict?: 'FAKE' | 'REAL' | 'UNCERTAIN'
+  modalityVerdict?: Verdict
 }
 
 export interface AnalysisDetails {
@@ -73,6 +79,39 @@ export interface AudioSegmentPrediction {
   prob_fake: number
 }
 
+// Orchestrator's fused outcome; null unless COMPLETED and for analyses completed before it existed.
+export interface FusionDetails {
+  version: string
+  configVersion: string
+  appliedStrategy: 'LINEAR_V1' | 'FOUR_STATE'
+  basis: FusionBasis
+  states: {
+    pRvRa: number | null
+    pFvRa: number | null
+    pRvFa: number | null
+    pFvFa: number | null
+    pRv?: number | null
+    pFv?: number | null
+    pRa?: number | null
+    pFa?: number | null
+  }
+  pFake: number
+  linearProb: number | null
+  decisionThreshold: number
+  conformal: {
+    enabled: boolean
+    bucket: string
+    qhatReal: number | null
+    qhatFake: number | null
+    predictionSet: Verdict[] | null
+  }
+  reliability?: { faceFound: boolean | null; benignProcessing: boolean }
+  // inputs, params and corroboration are diagnostics.
+  inputs?: Record<string, unknown>
+  params?: Record<string, unknown>
+  corroboration?: Record<string, unknown>
+}
+
 export interface Analysis {
   id: string
   userId: string
@@ -85,6 +124,7 @@ export interface Analysis {
   videoProb: number | null
   audioProb: number | null
   details: AnalysisDetails | null
+  fusionDetails: FusionDetails | null
   // Backend recovery/DLQ use [ANALYSIS_TIMEOUT] / [DEAD_LETTERED] with neutral Polish messages.
   errorMessage: string | null
   createdAt: string // ISO 8601
@@ -116,8 +156,10 @@ export interface UserStats {
     full: number
   }
   verdicts: {
+    // fake + real + uncertain == byStatus.completed
     fake: number
     real: number
+    uncertain: number
   }
   avgConfidence: number | null
   last7Days: number

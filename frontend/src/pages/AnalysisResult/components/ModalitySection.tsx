@@ -1,6 +1,6 @@
 import { Video, AudioLines } from 'lucide-react'
 
-import type { Analysis, Verdict } from '@/api/types'
+import type { Analysis, SourceVerdict } from '@/api/types'
 import { Card, CardBody } from '@/components/ui/Card/Card'
 import { Badge } from '@/components/ui/Badge/Badge'
 import { ProgressBar } from '@/components/ui/ProgressBar/ProgressBar'
@@ -11,7 +11,7 @@ import styles from '../AnalysisResult.module.css'
 
 type Source = 'video' | 'audio'
 
-const DESC: Record<Source, Record<Verdict, string>> = {
+const DESC: Record<Source, Record<SourceVerdict, string>> = {
   video: {
     FAKE: 'Obraz twarzy wykazuje cechy sztucznej modyfikacji, najsilniejsze w okolicy twarzy i ust.',
     REAL: 'Obraz twarzy nie wykazuje oznak modyfikacji i pozostaje spójny pomiędzy klatkami.',

@@ -335,7 +335,7 @@ with the Polish message `Nieprawidłowe parametry żądania.` before querying Po
 
 `AnalysisSummary` fields (`id`, `fileId`, `type`, `status`, `verdict`,
 `confidence`, `createdAt`, `updatedAt`) follow the same types and nullability as
-the matching `Analysis` fields below.
+the matching `Analysis` fields below. The summary never carries `fusionDetails`.
 
 ### `GET /api/analysis/stats`
 
@@ -348,7 +348,7 @@ surface. `200 OK`:
   "total": 42,
   "byStatus": { "completed": 30, "failed": 5, "cancelled": 2, "inProgress": 5 },
   "byType": { "video": 20, "audio": 10, "full": 12 },
-  "verdicts": { "fake": 12, "real": 18 },
+  "verdicts": { "fake": 12, "real": 18, "uncertain": 0 },
   "avgConfidence": 0.83,
   "last7Days": 9,
   "lastAnalysisAt": "2026-06-12T10:30:00Z"
@@ -356,7 +356,8 @@ surface. `200 OK`:
 ```
 
 - `inProgress` = `PENDING` + `PROCESSING`.
-- `verdicts` counts `COMPLETED` analyses by verdict (`fake + real == byStatus.completed`).
+- `verdicts` counts `COMPLETED` analyses by verdict (`fake + real + uncertain == byStatus.completed`).
+  `uncertain` stays `0` while conformal fusion is disabled (the default).
 - `avgConfidence` averages `COMPLETED` analyses only; `null` until the first one completes.
 - `last7Days` counts analyses created in the trailing 7 days (any status).
 - `lastAnalysisAt` is the `createdAt` of the newest analysis; `null` for a fresh user.
@@ -425,6 +426,7 @@ the file service's retention policy ([`object-storage.md`](./object-storage.md))
       "metadata": { "frames_sampled": 16 }
     }
   },
+  "fusionDetails": { "version": "fusion-4state-v1", "appliedStrategy": "LINEAR_V1", "basis": "VIDEO_ONLY", "...": "..." },
   "errorMessage": null,
   "createdAt": "2026-04-21T10:30:00Z",
   "updatedAt": "2026-04-21T10:30:02Z"
@@ -434,11 +436,12 @@ the file service's retention policy ([`object-storage.md`](./object-storage.md))
 | Field          | Type                                                           | Nullable when                                  |
 |----------------|----------------------------------------------------------------|------------------------------------------------|
 | `status`       | `PENDING` \| `PROCESSING` \| `COMPLETED` \| `FAILED` \| `CANCELLED` | never                                     |
-| `verdict`      | `FAKE` \| `REAL` \| `null`                                     | `status != COMPLETED`                          |
+| `verdict`      | `FAKE` \| `REAL` \| `UNCERTAIN` \| `null`                      | `status != COMPLETED`                          |
 | `confidence`   | `number` (0..1) \| `null`                                      | `status != COMPLETED`                          |
 | `videoProb`    | `number` (0..1) \| `null`                                      | source not analyzed                            |
 | `audioProb`    | `number` (0..1) \| `null`                                      | source not analyzed                            |
 | `details`      | `object` \| `null`                                             | no detector has reported yet                   |
+| `fusionDetails`| `object` \| `null`                                             | `status != COMPLETED`, or completed before fusion details were recorded (no backfill) |
 | `errorMessage` | `string` \| `null`                                             | `status != FAILED`                             |
 
 Backend-generated failures use these neutral `errorMessage` values:
@@ -461,6 +464,19 @@ arrays. FULL waits for successful video and then uses the video score alone for 
 verdict and distance confidence; completed UI/PDF explain that basis. A successful
 two-source FULL retains its existing 0.6/0.4 aggregation. AUDIO `NO_SPEECH` and `NO_AUDIO_TRACK` remain
 FAILED; all other unaccepted required-source failures remain fatal for FULL.
+
+`verdict` is `UNCERTAIN` only when either (1) conformal fusion is enabled and the calibrated
+prediction set contains both labels or none, or (2) the `av_sync` corroboration guard is enabled
+and audio-visual desynchronisation alone would tip the verdict without an independent video or audio
+score above the threshold. Both are disabled by default, so the backend emits only `FAKE` / `REAL`
+until enabled. `confidence` is always `2·|p − 0.5|` of the applied score, also for `UNCERTAIN`
+(a margin, not a calibrated probability).
+
+`fusionDetails` is the Orchestrator's fused outcome, written once by the terminal transition.
+Its shape (`version`, `configVersion`, `appliedStrategy`, `basis`, `inputs`, `params`, `states`,
+`pFake`, `linearProb`, `decisionThreshold`, `conformal`, `corroboration`, `reliability`) is defined in
+[`fusion-contract.md`](./fusion-contract.md#rest-fusiondetails). It is diagnostic: clients render
+`verdict`/`confidence`, and must tolerate `null` and unknown keys.
 
 `details` groups per-source detector results under `video` / `audio` keys (only the
 sources that have reported are present). Ordinary result entries may carry `modelVersion` (string),
@@ -510,7 +526,8 @@ data: {"analysisId":"uuid","status":"COMPLETED","verdict":"FAKE","confidence":0.
 
 - `progress` coalesces to the latest pending update per detector source; `source` is `video` | `audio`.
 - `result` carries the terminal state (`COMPLETED` | `FAILED` | `CANCELLED`; `verdict`
-  and `confidence` are `null` unless `COMPLETED`); the server closes the stream right
+  (`FAKE` | `REAL` | `UNCERTAIN`) and `confidence` are `null` unless `COMPLETED`). The event
+  shape is unchanged; clients fetch `fusionDetails` with `GET /api/analysis/{id}`; the server closes the stream right
   after sending it. Opening a stream for an already-finished analysis queues its own `result`
   for delivery after MVC initialization, then closes. Slow connections can instead close
   without terminal delivery and use the GET reconciliation below.
